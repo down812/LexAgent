@@ -9,7 +9,11 @@ PaddleOCR 3.x 引擎封装
 针对法律扫描件优化：
     - 关闭整页方向矫正（use_doc_orientation_classify=False）：扫描件方向正确，省时
     - 关闭弯曲矫正（use_doc_unwarping=False）：扫描件平整，省时
-    - 保留单行方向矫正（use_textline_orientation=True）：处理偶发倒置行
+    - mobile 模型（PP-OCRv5_mobile_det/rec）：CPU 单页 1-3 秒；
+      默认 PP-OCRv6_medium 在 CPU 上单页可达 40-60 秒（2026-12-02 实测），
+      导致后端 60s read-timeout 全页超时。mobile 精度略低，法律文档正文字号大影响很小
+    - 关闭单行方向矫正（use_textline_orientation=False）：法律扫描件行方向正常，
+      关闭后省去 PP-LCNet 行分类模型的额外推理
 """
 import logging
 from typing import List, Tuple
@@ -29,9 +33,11 @@ class OcrEngine:
             device="cpu",                        # CPU 推理（GPU 用户改 "gpu" 或 "gpu:0"）
             use_doc_orientation_classify=False,  # 扫描件方向正确，关闭省时
             use_doc_unwarping=False,             # 扫描件平整，关闭省时
-            use_textline_orientation=True,       # 保留单行方向矫正
+            use_textline_orientation=False,      # 关闭行方向矫正（省一次模型推理）
+            text_detection_model_name="PP-OCRv5_mobile_det",   # mobile 模型：CPU 快 10 倍以上
+            text_recognition_model_name="PP-OCRv5_mobile_rec",
         )
-        logger.info("PaddleOCR 3.x 引擎就绪")
+        logger.info("PaddleOCR 3.x 引擎就绪（mobile 模型）")
 
     def recognize(self, image) -> List[str]:
         """

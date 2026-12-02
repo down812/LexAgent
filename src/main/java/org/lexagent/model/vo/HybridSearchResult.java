@@ -61,4 +61,15 @@ public class HybridSearchResult {
 
     @Schema(description = "MySQL 条款记录ID（校验通过时填充）")
     private Long articleId;
+
+    // ===================== V2.0 KB-003 法律知识来源追踪 =====================
+
+    @Schema(description = "来源文件ID（向量/关键词召回命中所在的知识库文件）")
+    private Long sourceFileId;
+
+    @Schema(description = "来源文件名称（KB-003：检索结果返回来源信息，便于 Reviewer 核验与用户查看）")
+    private String sourceFileName;
+
+    @Schema(description = "所属知识库ID")
+    private Long datasetId;
 }

@@ -54,6 +54,10 @@ public class HybridSearchServiceImpl implements HybridSearchService {
     @Autowired
     private LegalVerifyService legalVerifyService;
 
+    /** KB-003 来源追踪：批量查来源文件名 */
+    @Autowired
+    private org.lexagent.mapper.DatasetFileMapper datasetFileMapper;
+
     @Value("${spring.ai.vectorstore.elasticsearch.index-name:legal-knowledge}")
     private String esIndexName;
 
@@ -99,9 +103,39 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         // ========== 5. 条款校验 ==========
         legalVerifyService.verify(reranked, datasetId);
 
+        // KB-003 来源追踪：批量填充来源文件名称（检索结果返回来源信息，便于核验与查看）
+        fillSourceFileNames(reranked);
+
         long cost = System.currentTimeMillis() - start;
         log.info("Hybrid Search 完成：耗时={}ms，返回 {} 条", cost, reranked.size());
         return reranked;
+    }
+
+    /**
+     * KB-003：按 sourceFileId 批量查询 dataset_file 文件名填充 sourceFileName
+     */
+    private void fillSourceFileNames(List<HybridSearchResult> results) {
+        if (results == null || results.isEmpty()) {
+            return;
+        }
+        List<Long> fileIds = results.stream()
+                .map(HybridSearchResult::getSourceFileId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .collect(java.util.stream.Collectors.toList());
+        if (fileIds.isEmpty()) {
+            return;
+        }
+        Map<Long, String> nameMap = datasetFileMapper.selectBatchIds(fileIds).stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        org.lexagent.model.entity.DatasetFile::getId,
+                        org.lexagent.model.entity.DatasetFile::getFileName,
+                        (a, b) -> a));
+        for (HybridSearchResult r : results) {
+            if (r.getSourceFileId() != null) {
+                r.setSourceFileName(nameMap.get(r.getSourceFileId()));
+            }
+        }
     }
 
     // ===================== 1. 向量召回 =====================
@@ -134,6 +168,8 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                     .vectorScore(getDouble(meta, "distance") != null
                             ? 1 - getDouble(meta, "distance") : getDouble(meta, "score"))
                     .matchType("VECTOR")
+                    .sourceFileId(getLong(meta, RagConstant.META_FILE_ID))
+                    .datasetId(getLong(meta, RagConstant.META_DATASET_ID))
                     .build());
         }
         return results;
@@ -175,6 +211,8 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                         .content(text)
                         .keywordScore(score)
                         .matchType("KEYWORD")
+                        .sourceFileId(getLong(meta, RagConstant.META_FILE_ID))
+                        .datasetId(getLong(meta, RagConstant.META_DATASET_ID))
                         .build());
             }
             return results;
@@ -381,6 +419,19 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         if (v instanceof Number) return ((Number) v).doubleValue();
         try {
             return Double.parseDouble(v.toString());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** KB-003：metadata 中取 Long 值（fileId/datasetId 可能被序列化为 Integer/Long/String） */
+    private Long getLong(Map<String, Object> map, String key) {
+        if (map == null) return null;
+        Object v = map.get(key);
+        if (v == null) return null;
+        if (v instanceof Number) return ((Number) v).longValue();
+        try {
+            return Long.parseLong(v.toString());
         } catch (NumberFormatException e) {
             return null;
         }

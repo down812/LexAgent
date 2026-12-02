@@ -69,6 +69,7 @@ public class FileProcessTaskServiceImpl implements FileProcessTaskService {
 
     /**
      * 同步执行：实际处理逻辑，供手动重处理/测试直接调用
+     * V2.0（KB-002）：分阶段状态插桩（ocr/parse/structure/vector）+ 处理耗时记录
      */
     @Override
     public void process(Long fileId) {
@@ -78,31 +79,48 @@ public class FileProcessTaskServiceImpl implements FileProcessTaskService {
             return;
         }
 
-        // 置为处理中
+        // KB-002：初始化分阶段状态（图片文件 OCR 为核心步骤，其余类型不适用）
+        boolean needOcr = "IMAGE".equalsIgnoreCase(record.getFileType());
+        long start = System.currentTimeMillis();
         record.setStatus(RagConstant.FILE_STATUS_PROCESSING);
+        record.setOcrStatus(needOcr ? RagConstant.FILE_STATUS_PROCESSING : "NOT_APPLICABLE");
+        record.setParseStatus(RagConstant.FILE_STATUS_PROCESSING);
+        record.setStructureStatus(RagConstant.FILE_STATUS_WAITING);
+        record.setVectorStatus(RagConstant.FILE_STATUS_WAITING);
         datasetFileMapper.updateById(record);
 
         try {
-            // 1. 文档解析为纯文本
+            // 1. 文档解析为纯文本（文本型 PDF 直接提取；扫描件/图片自动转 OCR）
             String absPath = fileStorageUtil.absolutePath(record.getFilePath());
             String text = documentParseService.parse(absPath, record.getFileType());
+            updateStageStatus(fileId, "parse", RagConstant.FILE_STATUS_SUCCESS);
+            if (needOcr) {
+                updateStageStatus(fileId, "ocr", RagConstant.FILE_STATUS_SUCCESS);
+            }
 
             // 2. 获取法律领域（来自所属知识库）
             Dataset dataset = datasetMapper.selectById(record.getDatasetId());
             String domain = (dataset != null) ? dataset.getDomain() : "";
 
             // 3. 法律文本结构化切片
+            record.setStructureStatus(RagConstant.FILE_STATUS_PROCESSING);
+            datasetFileMapper.updateById(record);
             List<LegalChunk> chunks = legalStructureService.structure(text, domain);
+            updateStageStatus(fileId, "structure", RagConstant.FILE_STATUS_SUCCESS);
 
             // 4. 向量化存储（写入 Elasticsearch + MySQL）
+            record.setVectorStatus(RagConstant.FILE_STATUS_PROCESSING);
+            datasetFileMapper.updateById(record);
             int count = vectorStoreService.store(chunks, record.getDatasetId(), fileId, domain);
 
-            // 5. 成功
-            record.setStatus(RagConstant.FILE_STATUS_SUCCESS);
-            record.setChunkCount(count);
-            record.setProcessTime(DateTime.now());
-            datasetFileMapper.updateById(record);
-            log.info("文件[{}]处理完成，切片数={}", fileId, count);
+            // 5. 成功（KB-002：记录处理耗时）
+            DatasetFile latest = datasetFileMapper.selectById(fileId);
+            latest.setStatus(RagConstant.FILE_STATUS_SUCCESS);
+            latest.setChunkCount(count);
+            latest.setProcessTime(DateTime.now());
+            latest.setDurationMs(System.currentTimeMillis() - start);
+            datasetFileMapper.updateById(latest);
+            log.info("文件[{}]处理完成，切片数={}，耗时={}ms", fileId, count, latest.getDurationMs());
         } catch (Exception e) {
             log.error("文件[{}]处理失败", fileId, e);
             // 重新查询防止 record 被其他线程修改（异步场景下 record 是进入时的快照）
@@ -113,7 +131,49 @@ public class FileProcessTaskServiceImpl implements FileProcessTaskService {
             latest.setStatus(RagConstant.FILE_STATUS_FAILED);
             latest.setErrorMsg(e.getMessage());
             latest.setProcessTime(DateTime.now());
+            latest.setDurationMs(System.currentTimeMillis() - start);
             datasetFileMapper.updateById(latest);
+            // KB-002：标记失败阶段（按当前推进到的阶段判定）
+            markFailedStage(latest);
         }
+    }
+
+    /** 更新单个阶段状态（独立 update，避免覆盖其他字段） */
+    private void updateStageStatus(Long fileId, String stage, String status) {
+        DatasetFile file = datasetFileMapper.selectById(fileId);
+        if (file == null) {
+            return;
+        }
+        switch (stage) {
+            case "ocr" -> file.setOcrStatus(status);
+            case "parse" -> file.setParseStatus(status);
+            case "structure" -> file.setStructureStatus(status);
+            case "vector" -> file.setVectorStatus(status);
+            default -> { }
+        }
+        datasetFileMapper.updateById(file);
+    }
+
+    /** 失败时按推进程度标记各阶段状态：未开始的阶段置 WAITING，失败阶段置 FAILED */
+    private void markFailedStage(DatasetFile file) {
+        // 推进顺序：ocr(parse 内) → parse → structure → vector
+        // 判定依据：成功标记的阶段保持 SUCCESS，当前处理中的置 FAILED，未到达的置 WAITING
+        if (RagConstant.FILE_STATUS_PROCESSING.equals(file.getOcrStatus())) {
+            file.setOcrStatus(RagConstant.FILE_STATUS_FAILED);
+        }
+        if (RagConstant.FILE_STATUS_PROCESSING.equals(file.getParseStatus())) {
+            file.setParseStatus(RagConstant.FILE_STATUS_FAILED);
+        }
+        if (RagConstant.FILE_STATUS_PROCESSING.equals(file.getStructureStatus())) {
+            file.setStructureStatus(RagConstant.FILE_STATUS_FAILED);
+        } else if (RagConstant.FILE_STATUS_WAITING.equals(file.getStructureStatus())) {
+            file.setStructureStatus("NOT_STARTED");
+        }
+        if (RagConstant.FILE_STATUS_PROCESSING.equals(file.getVectorStatus())) {
+            file.setVectorStatus(RagConstant.FILE_STATUS_FAILED);
+        } else if (RagConstant.FILE_STATUS_WAITING.equals(file.getVectorStatus())) {
+            file.setVectorStatus("NOT_STARTED");
+        }
+        datasetFileMapper.updateById(file);
     }
 }

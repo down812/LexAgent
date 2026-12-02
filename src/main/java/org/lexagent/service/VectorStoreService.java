@@ -20,4 +20,13 @@ public interface VectorStoreService {
      * @return 实际写入的切片数
      */
     int store(List<LegalChunk> chunks, Long datasetId, Long fileId, String domain);
+
+    /**
+     * V2.0：按文件ID删除知识库数据
+     * 删除 ES 中该文件的全部向量数据 + MySQL legal_articles 中该文件的条款记录
+     * （文件删除时同步清理，避免检索命中已删除文件的残留数据）
+     *
+     * @param fileId 来源文件ID
+     */
+    void deleteByFile(Long fileId);
 }

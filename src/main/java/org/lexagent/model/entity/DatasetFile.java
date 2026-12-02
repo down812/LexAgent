@@ -69,4 +69,30 @@ public class DatasetFile implements Serializable {
     @TableField(value = "process_time")
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private Date processTime;
+
+    // ===================== V2.0 第十章（KB-001/KB-002） =====================
+
+    @Schema(description = "重试次数(KB-001)")
+    @TableField(value = "retry_count")
+    private Integer retryCount;
+
+    @Schema(description = "最近一次处理耗时(毫秒)(KB-002)")
+    @TableField(value = "duration_ms")
+    private Long durationMs;
+
+    @Schema(description = "OCR阶段状态(KB-002)")
+    @TableField(value = "ocr_status")
+    private String ocrStatus;
+
+    @Schema(description = "文档解析阶段状态(KB-002)")
+    @TableField(value = "parse_status")
+    private String parseStatus;
+
+    @Schema(description = "法律结构化阶段状态(KB-002)")
+    @TableField(value = "structure_status")
+    private String structureStatus;
+
+    @Schema(description = "向量化阶段状态(KB-002)")
+    @TableField(value = "vector_status")
+    private String vectorStatus;
 }

@@ -48,6 +48,9 @@ public class VectorStoreServiceImpl implements VectorStoreService {
             return 0;
         }
 
+        // KB-001 防重复（10.2）：重处理前清理该文件的旧向量与旧条款，避免重复生成相同向量数据
+        deleteByFile(fileId);
+
         List<Document> documents = new ArrayList<>();
         for (LegalChunk chunk : chunks) {
             // 1. 构建向量库文档：文本 = 法律名称 + 条款编号 + 正文（提升检索命中率）
@@ -77,6 +80,29 @@ public class VectorStoreServiceImpl implements VectorStoreService {
 
         log.info("向量化存储完成：fileId={}，切片数={}，已写入 ES 与 MySQL", fileId, documents.size());
         return documents.size();
+    }
+
+    /**
+     * 按文件ID删除知识库数据（公开接口）：
+     *   1. ES：按 fileId 过滤删除该文件的全部向量文档
+     *   2. MySQL：删除 legal_articles 中该文件的条款记录（legal_laws 按法律名复用，不删）
+     * 场景：文件删除（V2.0）、失败重试防重复（KB-001）。
+     * ES 删除失败不抛出（ES 未就绪时不阻断文件删除主流程），仅记录警告。
+     */
+    @Override
+    public void deleteByFile(Long fileId) {
+        try {
+            var filter = new org.springframework.ai.vectorstore.filter.Filter.Expression(
+                    org.springframework.ai.vectorstore.filter.Filter.ExpressionType.EQ,
+                    new org.springframework.ai.vectorstore.filter.Filter.Key(RagConstant.META_FILE_ID),
+                    new org.springframework.ai.vectorstore.filter.Filter.Value(fileId));
+            vectorStore.delete(filter);
+            log.info("已清理文件[{}]的向量数据", fileId);
+        } catch (Exception e) {
+            log.warn("清理文件[{}]向量数据失败：{}（ES 未就绪时可在就绪后重试删除文件）", fileId, e.getMessage());
+        }
+        legalArticleMapper.delete(new LambdaQueryWrapper<LegalArticle>()
+                .eq(LegalArticle::getDatasetFileId, fileId));
     }
 
     /**

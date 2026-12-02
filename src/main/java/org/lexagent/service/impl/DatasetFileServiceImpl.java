@@ -53,6 +53,9 @@ public class DatasetFileServiceImpl implements DatasetFileService {
     @Autowired
     private FileProcessTaskService fileProcessTaskService;
 
+    @Autowired
+    private org.lexagent.service.VectorStoreService vectorStoreService;
+
     /**
      * 上传法律文件：存储到本地并生成文件记录，异步触发解析向量化链路
      *
@@ -145,6 +148,13 @@ public class DatasetFileServiceImpl implements DatasetFileService {
         if (file == null) {
             throw new BusinessNotFoundException(RagConstant.FILE_NOT_EXIST);
         }
+        // V2.0：先删除 ES 中该文件的向量数据与 MySQL 条款记录
+        // （ES 删除失败仅告警不阻断；ES 未就绪时删除的残留向量无法再被检索到对应文件，可接受）
+        try {
+            vectorStoreService.deleteByFile(id);
+        } catch (Exception e) {
+            log.warn("删除文件[{}]时清理向量数据失败: {}", id, e.getMessage());
+        }
         // 删除本地文件
         try {
             String abs = fileStorageUtil.absolutePath(file.getFilePath());
@@ -155,7 +165,6 @@ public class DatasetFileServiceImpl implements DatasetFileService {
         } catch (Exception e) {
             log.warn("删除本地文件失败: {}", e.getMessage());
         }
-        // TODO: 同时删除 Elasticsearch 中该文件对应的向量数据（阶段一后续实现）
         datasetFileMapper.deleteById(id);
         return id;
     }
@@ -173,6 +182,64 @@ public class DatasetFileServiceImpl implements DatasetFileService {
     public void triggerProcess(Long fileId) {
         log.info("手动触发文件处理（同步）：fileId={}", fileId);
         fileProcessTaskService.process(fileId);
+    }
+
+    // ===================== V2.0 第十章 KB-001/KB-002 =====================
+
+    @Override
+    public DatasetFileVO retryFile(Long fileId) {
+        DatasetFile file = datasetFileMapper.selectById(fileId);
+        if (file == null) {
+            throw new BusinessNotFoundException(RagConstant.FILE_NOT_EXIST);
+        }
+        // 10.2：仅 FAILED 状态允许重试
+        if (!RagConstant.FILE_STATUS_FAILED.equals(file.getStatus())) {
+            throw new BusinessException("仅处理失败的文件允许重试，当前状态: " + file.getStatus());
+        }
+        // 10.2：重新处理前检查本地文件是否存在
+        String absPath = fileStorageUtil.absolutePath(file.getFilePath());
+        java.io.File localFile = new java.io.File(absPath);
+        if (!localFile.exists()) {
+            throw new BusinessException("本地文件不存在（" + file.getFilePath() + "），无法重试，请重新上传");
+        }
+        // 10.2：记录重试次数
+        file.setRetryCount((file.getRetryCount() == null ? 0 : file.getRetryCount()) + 1);
+        file.setErrorMsg(null);
+        datasetFileMapper.updateById(file);
+        log.info("文件[{}]第 {} 次重试，清除旧向量后重新处理", fileId, file.getRetryCount());
+
+        // 异步重跑处理链路（store 前会清理旧向量与旧条款，防止重复生成相同向量数据）
+        fileProcessTaskService.processAsync(fileId);
+        return toVO(file);
+    }
+
+    @Override
+    public org.lexagent.model.vo.KnowledgeFileDetailVO getDetail(Long fileId) {
+        DatasetFile file = datasetFileMapper.selectById(fileId);
+        if (file == null) {
+            throw new BusinessNotFoundException(RagConstant.FILE_NOT_EXIST);
+        }
+        org.lexagent.model.vo.KnowledgeFileDetailVO vo = new org.lexagent.model.vo.KnowledgeFileDetailVO();
+        vo.setId(file.getId());
+        vo.setDatasetId(file.getDatasetId());
+        vo.setFileName(file.getFileName());
+        vo.setFileType(file.getFileType());
+        vo.setFilePath(file.getFilePath());
+        vo.setStatus(file.getStatus());
+        vo.setOcrStatus(file.getOcrStatus());
+        vo.setParseStatus(file.getParseStatus());
+        vo.setStructureStatus(file.getStructureStatus());
+        vo.setVectorStatus(file.getVectorStatus());
+        vo.setChunkCount(file.getChunkCount());
+        vo.setDurationMs(file.getDurationMs());
+        vo.setRetryCount(file.getRetryCount() == null ? 0 : file.getRetryCount());
+        vo.setErrorMsg(file.getErrorMsg());
+        vo.setUploadTime(file.getUploadTime());
+        vo.setProcessTime(file.getProcessTime());
+        // 所属知识库名称
+        org.lexagent.model.entity.Dataset dataset = datasetMapper.selectById(file.getDatasetId());
+        vo.setDatasetName(dataset == null ? null : dataset.getName());
+        return vo;
     }
 
     private DatasetFileVO toVO(DatasetFile file) {

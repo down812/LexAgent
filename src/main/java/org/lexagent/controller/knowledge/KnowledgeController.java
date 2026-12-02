@@ -55,6 +55,9 @@ public class KnowledgeController {
     private HybridSearchService hybridSearchService;
 
     @Autowired
+    private org.lexagent.service.SearchFeedbackService searchFeedbackService;
+
+    @Autowired
     private OcrClient ocrClient;
 
     // ===================== 数据集管理 =====================
@@ -121,6 +124,23 @@ public class KnowledgeController {
         return Result.success(datasetFileService.getFile(id));
     }
 
+    // ===================== V2.0 第十章：知识库管理优化 =====================
+
+    @PostMapping("/file/{id}/retry")
+    @Operation(summary = "重新处理失败文件（KB-001）", description = "仅 FAILED 状态允许；记录重试次数；重试前检查本地文件存在；防重复向量生成")
+    public Result<DatasetFileVO> retryFile(@PathVariable Long id) {
+        checkAdmin();
+        return Result.success(datasetFileService.retryFile(id));
+    }
+
+    @GetMapping("/file/{id}/detail")
+    @Operation(summary = "查询文件处理详情（KB-002）",
+            description = "文件基本信息 + 分阶段状态（OCR/解析/结构化/向量化）+ Chunk数 + 处理耗时 + 重试次数 + 错误信息")
+    public Result<org.lexagent.model.vo.KnowledgeFileDetailVO> getFileDetail(@PathVariable Long id) {
+        checkAdmin();
+        return Result.success(datasetFileService.getDetail(id));
+    }
+
     @DeleteMapping("/file/{id}")
     @Operation(summary = "删除文件", description = "仅管理员可调用；同时删除本地文件")
     public Result<Long> deleteFile(@PathVariable Long id) {
@@ -156,12 +176,33 @@ public class KnowledgeController {
 
     @PostMapping("/search/hybrid")
     @Operation(summary = "法律知识混合检索（阶段三·论文创新点）",
-            description = "向量+关键词 RRF 融合 → 多特征 Rerank → MySQL 条款校验，防幻觉")
+            description = "向量+关键词 RRF 融合 → 多特征 Rerank → MySQL 条款校验，防幻觉；结果含来源文件信息（KB-003）")
     public Result<List<HybridSearchResult>> hybridSearch(
             @RequestParam String query,
             @RequestParam(required = false) Long datasetId,
             @RequestParam(defaultValue = "5") Integer topK) {
         return Result.success(hybridSearchService.hybridSearch(query, datasetId, topK));
+    }
+
+    // ===================== V2.0 KB-004 检索测试优化 =====================
+
+    @PostMapping("/search/feedback")
+    @Operation(summary = "提交检索结果相关性评价（KB-004）",
+            description = "对检索测试的某条结果人工标注相关/不相关，用于命中情况统计")
+    public Result<org.lexagent.model.entity.SearchFeedback> submitSearchFeedback(
+            @Validated @RequestBody org.lexagent.model.dto.SearchFeedbackDTO dto) {
+        Long userId = LoginContext.getUserId();
+        if (userId == null) {
+            throw new org.lexagent.exception.BusinessException("用户未登录");
+        }
+        return Result.success(searchFeedbackService.submit(userId, dto));
+    }
+
+    @GetMapping("/search/feedback/statistics")
+    @Operation(summary = "获取检索评价统计（KB-004）", description = "评价总数/相关数/不相关数/相关率（管理员）")
+    public Result<org.lexagent.model.vo.SearchFeedbackStatisticsVO> getSearchFeedbackStatistics() {
+        checkAdmin();
+        return Result.success(searchFeedbackService.getStatistics());
     }
 
     /**

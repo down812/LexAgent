@@ -186,3 +186,57 @@ CREATE TABLE IF NOT EXISTS `answer_feedback` (
     UNIQUE KEY `uk_feedback_user_message` (`user_id`, `message_id`),
     KEY `idx_feedback_message_id` (`message_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='回答评价表';
+
+-- ============================================
+-- V2.0-10. dataset_file 扩展（第十章 KB-001/KB-002）
+-- 重试次数 / 处理耗时 / 分阶段处理状态
+-- ============================================
+DELIMITER $$
+DROP PROCEDURE IF EXISTS `lexagent_v2_migrate_dataset_file`$$
+CREATE PROCEDURE `lexagent_v2_migrate_dataset_file`()
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'dataset_file' AND COLUMN_NAME = 'retry_count'
+    ) THEN
+        ALTER TABLE `dataset_file`
+            ADD COLUMN `retry_count` int NOT NULL DEFAULT 0 COMMENT '重试次数(KB-001)';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'dataset_file' AND COLUMN_NAME = 'duration_ms'
+    ) THEN
+        ALTER TABLE `dataset_file`
+            ADD COLUMN `duration_ms` bigint DEFAULT NULL COMMENT '最近一次处理耗时(毫秒)(KB-002)';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'dataset_file' AND COLUMN_NAME = 'ocr_status'
+    ) THEN
+        ALTER TABLE `dataset_file`
+            ADD COLUMN `ocr_status` varchar(20) DEFAULT NULL COMMENT 'OCR阶段状态(KB-002: NOT_APPLICABLE/PROCESSING/SUCCESS/FAILED)',
+            ADD COLUMN `parse_status` varchar(20) DEFAULT NULL COMMENT '文档解析阶段状态(KB-002)',
+            ADD COLUMN `structure_status` varchar(20) DEFAULT NULL COMMENT '法律结构化阶段状态(KB-002)',
+            ADD COLUMN `vector_status` varchar(20) DEFAULT NULL COMMENT '向量化阶段状态(KB-002)';
+    END IF;
+END$$
+DELIMITER ;
+CALL `lexagent_v2_migrate_dataset_file`();
+DROP PROCEDURE IF EXISTS `lexagent_v2_migrate_dataset_file`;
+
+-- ============================================
+-- V2.0-11. 检索相关性评价表 (search_feedback)（KB-004）
+-- 管理员对检索测试结果做相关性人工评价，统计命中情况
+-- ============================================
+CREATE TABLE IF NOT EXISTS `search_feedback` (
+    `id`         bigint      NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+    `user_id`    bigint      NOT NULL COMMENT '评价用户ID',
+    `query_text` varchar(500) NOT NULL COMMENT '检索查询语句',
+    `law_name`   varchar(200)         DEFAULT NULL COMMENT '法律名称',
+    `article_no` varchar(50)          DEFAULT NULL COMMENT '条款编号',
+    `rating`     tinyint     NOT NULL COMMENT '相关性评价(1相关/0不相关)',
+    `created_at` datetime             DEFAULT CURRENT_TIMESTAMP COMMENT '评价时间',
+    PRIMARY KEY (`id`),
+    KEY `idx_sf_user_id` (`user_id`),
+    KEY `idx_sf_query` (`query_text`(100))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='检索相关性评价表';

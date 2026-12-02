@@ -43,4 +43,24 @@ public class DatasetFileVO {
 
     @Schema(description = "处理完成时间")
     private Date processTime;
+
+    // ===================== V2.0 第十章（KB-001/KB-002） =====================
+
+    @Schema(description = "重试次数(KB-001)")
+    private Integer retryCount;
+
+    @Schema(description = "最近一次处理耗时(毫秒)(KB-002)")
+    private Long durationMs;
+
+    @Schema(description = "OCR阶段状态(KB-002)")
+    private String ocrStatus;
+
+    @Schema(description = "文档解析阶段状态(KB-002)")
+    private String parseStatus;
+
+    @Schema(description = "法律结构化阶段状态(KB-002)")
+    private String structureStatus;
+
+    @Schema(description = "向量化阶段状态(KB-002)")
+    private String vectorStatus;
 }

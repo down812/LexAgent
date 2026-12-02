@@ -59,3 +59,25 @@ export function hybridSearch(params) {
 export function getOcrStatus() {
   return request.get('/knowledge/ocr/status')
 }
+
+// ===== V2.0 第十章：知识库管理优化 =====
+
+/** KB-001：重试失败文件 */
+export function retryFile(id) {
+  return request.post(`/knowledge/file/${id}/retry`, null, { timeout: 30000 })
+}
+
+/** KB-002：文件处理详情（分阶段状态/耗时/重试次数） */
+export function getFileDetail(id) {
+  return request.get(`/knowledge/file/${id}/detail`)
+}
+
+/** KB-004：提交检索结果相关性评价 */
+export function submitSearchFeedback(data) {
+  return request.post('/knowledge/search/feedback', data)
+}
+
+/** KB-004：检索评价统计（管理员） */
+export function getSearchFeedbackStatistics() {
+  return request.get('/knowledge/search/feedback/statistics')
+}

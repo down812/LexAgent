@@ -125,13 +125,21 @@
               </template>
             </el-table-column>
             <el-table-column prop="chunkCount" label="Chunk数" width="90" align="center" />
-            <el-table-column prop="errorMsg" label="错误信息" min-width="160" show-overflow-tooltip />
+            <el-table-column prop="durationMs" label="耗时" width="90" align="center">
+              <template #default="{ row }">{{ row.durationMs != null ? row.durationMs + 'ms' : '-' }}</template>
+            </el-table-column>
+            <el-table-column prop="retryCount" label="重试" width="70" align="center">
+              <template #default="{ row }">{{ row.retryCount || 0 }}</template>
+            </el-table-column>
+            <el-table-column prop="errorMsg" label="错误信息" min-width="140" show-overflow-tooltip />
             <el-table-column prop="uploadTime" label="上传时间" width="160">
               <template #default="{ row }">{{ formatDateTime(row.uploadTime) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="120" fixed="right">
+            <el-table-column label="操作" width="185" fixed="right">
               <template #default="{ row }">
                 <el-button text type="primary" @click="refreshFile(row)">刷新</el-button>
+                <el-button text type="primary" @click="openFileDetail(row)">详情</el-button>
+                <el-button v-if="row.status === 'FAILED'" text type="warning" @click="doRetry(row)">重试</el-button>
                 <el-button text type="danger" @click="removeFile(row)">删除</el-button>
               </template>
             </el-table-column>
@@ -146,6 +154,71 @@
               @current-change="loadFiles"
             />
           </div>
+        </div>
+      </el-tab-pane>
+
+      <!-- 检索测试（KB-004） -->
+      <el-tab-pane label="检索测试" name="search-test">
+        <div class="card">
+          <div class="search-test-form">
+            <el-input
+              v-model="searchForm.query"
+              placeholder="输入检索测试语句，如：用人单位拖欠工资怎么处理"
+              clearable
+              style="flex: 1"
+              @keyup.enter="runSearch('hybrid')"
+            />
+            <span class="st-label">Top-K</span>
+            <el-input-number v-model="searchForm.topK" :min="1" :max="20" style="width: 90px" />
+            <el-select v-model="searchForm.datasetId" placeholder="全部知识库" clearable style="width: 170px">
+              <el-option v-for="d in datasets" :key="d.id" :label="d.name" :value="d.id" />
+            </el-select>
+            <el-button :loading="searching === 'basic'" @click="runSearch('basic')">基础向量检索</el-button>
+            <el-button type="primary" :loading="searching === 'hybrid'" @click="runSearch('hybrid')">混合检索</el-button>
+          </div>
+
+          <!-- 命中情况统计 + 耗时 -->
+          <div class="st-meta" v-if="searchStats">
+            <el-tag size="small" effect="plain">评价总数 {{ searchStats.totalCount }}</el-tag>
+            <el-tag size="small" type="success" effect="plain">相关 {{ searchStats.relevantCount }}</el-tag>
+            <el-tag size="small" type="danger" effect="plain">不相关 {{ searchStats.irrelevantCount }}</el-tag>
+            <el-tag size="small" :type="searchStats.relevanceRate >= 60 ? 'success' : 'warning'">
+              相关率 {{ searchStats.relevanceRate }}%
+            </el-tag>
+            <el-tag v-if="lastSearchMeta" size="small" type="info" effect="plain">
+              {{ lastSearchMeta.mode }} {{ lastSearchMeta.count }} 条 · 耗时 {{ lastSearchMeta.elapsed }}ms
+            </el-tag>
+          </div>
+          <div v-else class="st-meta"><el-tag size="small" type="info" effect="plain">暂无评价数据</el-tag></div>
+
+          <el-table :data="searchResults" v-loading="!!searching" stripe>
+            <el-table-column prop="lawName" label="法律名称" min-width="150" show-overflow-tooltip />
+            <el-table-column prop="articleNo" label="条款" width="110" />
+            <el-table-column prop="chapter" label="章节" width="110" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.chapter || '-' }}</template>
+            </el-table-column>
+            <el-table-column prop="matchType" label="匹配方式" width="100" align="center">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.matchType === 'HYBRID' ? 'success' : row.matchType === 'VECTOR' ? 'primary' : 'warning'" effect="plain">
+                  {{ row.matchType }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="分数" width="90" align="center">
+              <template #default="{ row }">{{ formatScore(row) }}</template>
+            </el-table-column>
+            <el-table-column label="来源文件" width="150" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.sourceFileName || '-' }}</template>
+            </el-table-column>
+            <el-table-column prop="content" label="条款内容" min-width="260" show-overflow-tooltip />
+            <el-table-column label="相关性评价" width="150" align="center" fixed="right">
+              <template #default="{ row }">
+                <el-button size="small" type="success" plain @click="rateSearch(row, 1)">相关</el-button>
+                <el-button size="small" type="danger" plain @click="rateSearch(row, 0)">不相关</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="输入查询语句并选择检索方式" /></template>
+          </el-table>
         </div>
       </el-tab-pane>
 
@@ -193,6 +266,39 @@
       </template>
     </el-dialog>
 
+    <!-- 文件处理详情弹窗（KB-002） -->
+    <el-dialog v-model="detailVisible" title="文件处理详情" width="620">
+      <el-descriptions v-if="fileDetail" :column="2" border size="small">
+        <el-descriptions-item label="文件名" :span="2">{{ fileDetail.fileName }}</el-descriptions-item>
+        <el-descriptions-item label="文件类型">{{ fileDetail.fileType }}</el-descriptions-item>
+        <el-descriptions-item label="总状态">
+          <el-tag :type="FILE_STATUS_TAG[fileDetail.status]" size="small">
+            {{ FILE_STATUS_LABELS[fileDetail.status] || fileDetail.status }}
+          </el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="所属知识库" :span="2">{{ fileDetail.datasetName || fileDetail.datasetId }}</el-descriptions-item>
+        <el-descriptions-item label="OCR 状态">
+          <el-tag :type="stageTag(fileDetail.ocrStatus)" size="small" effect="plain">{{ fileDetail.ocrStatus || '-' }}</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="文档解析状态">
+          <el-tag :type="stageTag(fileDetail.parseStatus)" size="small" effect="plain">{{ fileDetail.parseStatus || '-' }}</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="法律结构化状态">
+          <el-tag :type="stageTag(fileDetail.structureStatus)" size="small" effect="plain">{{ fileDetail.structureStatus || '-' }}</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="向量化状态">
+          <el-tag :type="stageTag(fileDetail.vectorStatus)" size="small" effect="plain">{{ fileDetail.vectorStatus || '-' }}</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="Chunk 数量">{{ fileDetail.chunkCount ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="处理耗时">{{ fileDetail.durationMs != null ? fileDetail.durationMs + ' ms' : '-' }}</el-descriptions-item>
+        <el-descriptions-item label="重试次数">{{ fileDetail.retryCount ?? 0 }}</el-descriptions-item>
+        <el-descriptions-item label="上传时间">{{ formatDateTime(fileDetail.uploadTime) }}</el-descriptions-item>
+        <el-descriptions-item label="失败原因" :span="2">
+          <span :class="{ 'detail-error': fileDetail.errorMsg }">{{ fileDetail.errorMsg || '-' }}</span>
+        </el-descriptions-item>
+      </el-descriptions>
+    </el-dialog>
+
     <!-- 上传文件对话框 -->
     <el-dialog v-model="uploadDialogVisible" title="上传文件" width="420">
       <el-form label-width="80px">
@@ -224,7 +330,13 @@ import {
   deleteFile,
   getFile,
   uploadFile,
-  getOcrStatus
+  getOcrStatus,
+  retryFile,
+  getFileDetail,
+  basicSearch,
+  hybridSearch,
+  submitSearchFeedback,
+  getSearchFeedbackStatistics
 } from '@/api/knowledge'
 
 const activeTab = ref('datasets')
@@ -411,6 +523,115 @@ async function removeFile(row) {
   }
 }
 
+// ===== KB-001 重试 / KB-002 详情 =====
+const detailVisible = ref(false)
+const fileDetail = ref(null)
+
+async function doRetry(row) {
+  try {
+    await ElMessageBox.confirm(
+      `重新处理文件「${row.fileName}」？系统将清理旧向量数据后重跑解析链路。`,
+      '重试确认',
+      { type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  try {
+    const res = await retryFile(row.id)
+    if (res.code === 1) {
+      ElMessage.success('已触发重试，请稍后刷新查看状态')
+      loadFiles()
+    }
+  } catch {
+    // 错误已在拦截器提示（如文件不存在）
+  }
+}
+
+function stageTag(status) {
+  if (status === 'SUCCESS') return 'success'
+  if (status === 'PROCESSING') return 'warning'
+  if (status === 'FAILED') return 'danger'
+  return 'info'
+}
+
+async function openFileDetail(row) {
+  detailVisible.value = true
+  try {
+    const res = await getFileDetail(row.id)
+    if (res.code === 1) fileDetail.value = res.data
+  } catch {
+    // 忽略
+  }
+}
+
+// ===== KB-004 检索测试 =====
+const searchForm = reactive({ query: '', topK: 5, datasetId: null })
+const searching = ref('')
+const searchResults = ref([])
+const lastSearchMeta = ref(null)
+const searchStats = ref(null)
+
+function formatScore(row) {
+  const s = row.rerankScore ?? row.rrfScore ?? row.vectorScore ?? row.keywordScore
+  return s != null ? Number(s).toFixed(3) : '-'
+}
+
+async function runSearch(mode) {
+  if (!searchForm.query.trim()) {
+    ElMessage.warning('请输入检索测试语句')
+    return
+  }
+  searching.value = mode
+  const start = performance.now()
+  try {
+    const params = {
+      query: searchForm.query.trim(),
+      topK: searchForm.topK
+    }
+    if (searchForm.datasetId) params.datasetId = searchForm.datasetId
+    const res = mode === 'basic' ? await basicSearch(params) : await hybridSearch(params)
+    if (res.code === 1) {
+      searchResults.value = res.data || []
+      lastSearchMeta.value = {
+        mode: mode === 'basic' ? '向量检索' : '混合检索',
+        count: searchResults.value.length,
+        elapsed: Math.round(performance.now() - start)
+      }
+    }
+  } catch {
+    // 错误已在拦截器提示
+  } finally {
+    searching.value = ''
+  }
+}
+
+async function rateSearch(row, rating) {
+  try {
+    const res = await submitSearchFeedback({
+      queryText: searchForm.query.trim(),
+      lawName: row.lawName,
+      articleNo: row.articleNo,
+      rating
+    })
+    if (res.code === 1) {
+      ElMessage.success(rating === 1 ? '已标记为相关' : '已标记为不相关')
+      loadSearchStats()
+    }
+  } catch {
+    // 忽略
+  }
+}
+
+async function loadSearchStats() {
+  try {
+    const res = await getSearchFeedbackStatistics()
+    if (res.code === 1) searchStats.value = res.data
+  } catch {
+    searchStats.value = null // 非管理员无统计权限，静默
+  }
+}
+
 // ===== OCR 状态 =====
 const ocrStatus = reactive({ enabled: false, available: false, message: '' })
 
@@ -429,6 +650,7 @@ onMounted(() => {
   loadDatasets()
   loadFiles()
   loadOcrStatus()
+  loadSearchStats()
 })
 </script>
 
@@ -457,6 +679,28 @@ onMounted(() => {
 .file-name .el-icon {
   color: var(--color-text-muted);
   flex-shrink: 0;
+}
+/* 检索测试（KB-004） */
+.search-test-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.st-label {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.st-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.detail-error {
+  color: var(--color-danger);
 }
 /* OCR 状态卡片 */
 .ocr-status-card {
