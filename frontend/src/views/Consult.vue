@@ -207,7 +207,7 @@ import {
   deleteConversation,
   ocrRecognize
 } from '@/api/chat'
-import { getCase, queryCases } from '@/api/case'
+import { getCase, queryCases, getCaseConversations } from '@/api/case'
 import { fetchSSE } from '@/utils/sse'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
@@ -244,9 +244,15 @@ onMounted(() => {
     selectedCaseId.value = qc
     loadCaseContext(qc)
   }
+  // 从案件详情"查看会话"跳转进入时，直达该会话历史（UUID，后端已兼容双 ID 查询）
+  const qConv = route.query.conversationId
+  if (qConv) preferredConversationId.value = String(qConv)
   loadConversations()
   loadMyCases()
 })
+
+// 优先打开的会话（历史直达）
+const preferredConversationId = ref(null)
 
 async function loadCaseContext(id) {
   try {
@@ -273,6 +279,10 @@ function onCaseSelect(id) {
   if (id) {
     caseId.value = id
     loadCaseContext(id)
+    // 切换案件模式后刷新侧栏（案件模式下仅显示该案件关联的会话）
+    currentConversationId.value = null
+    messages.value = []
+    loadConversations()
   }
 }
 
@@ -280,16 +290,40 @@ function clearCaseContext() {
   caseId.value = null
   caseInfo.value = null
   selectedCaseId.value = null
+  // 退出案件模式后恢复全量会话列表
+  currentConversationId.value = null
+  messages.value = []
+  loadConversations()
 }
 
 async function loadConversations() {
   try {
-    const res = await listConversations()
-    if (res.code === 1) {
-      conversations.value = res.data || []
-      if (conversations.value.length && !currentConversationId.value) {
-        selectConversation(conversations.value[0].id)
-      }
+    let list
+    if (caseId.value) {
+      // 案件模式：仅显示该案件关联的会话（含问诊时自动关联的新会话）
+      const res = await getCaseConversations(caseId.value)
+      list = (res.data || [])
+        .map((c) => ({
+          id: c.conversationUuid, // 统一用业务 UUID 作为会话选择键（消息接口已兼容双 ID）
+          title: c.title || '未命名会话',
+          createdAt: c.createdAt,
+          updatedAt: c.linkedAt || c.createdAt
+        }))
+        .filter((c) => c.id)
+    } else {
+      const res = await listConversations()
+      list = res.data || []
+    }
+    conversations.value = list
+
+    const preferred = preferredConversationId.value
+    const target = preferred ? list.find((c) => c.id === preferred) : null
+    if (target) {
+      preferredConversationId.value = null
+      currentConversationId.value = target.id
+      await selectConversation(target.id)
+    } else if (list.length && !currentConversationId.value) {
+      selectConversation(list[0].id)
     }
   } catch {
     // 忽略

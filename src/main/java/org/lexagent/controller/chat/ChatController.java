@@ -116,20 +116,29 @@ public class ChatController {
             caseService.linkConversationIfAbsent(caseContext.getCaseId(), conversationId);
         }
 
-        // 5. 保存用户消息
+        // 5. 多轮回溯：保存当前消息前查本会话历史（升序），注入模型（限最近10条）
+        List<org.lexagent.model.vo.DialogMessage> chatHistory =
+                messageService.listByConversation(conversationId).stream()
+                        .map(m -> org.lexagent.model.vo.DialogMessage.builder()
+                                .role(m.getRole())
+                                .content(m.getContent() == null ? "" : String.valueOf(m.getContent()))
+                                .build())
+                        .collect(java.util.stream.Collectors.toList());
+
+        // 6. 保存用户消息
         Message userMessage = messageService.save(conversationId,
                 "user", dto.getQuery());
         final Long messageId = userMessage.getId();
 
-        // 6. 创建 SseEmitter，超时设为 Agent 超时 + 缓冲
+        // 7. 创建 SseEmitter，超时设为 Agent 超时 + 缓冲
         SseEmitter emitter = new SseEmitter(agentTimeoutMs + 30000);
 
-        // 7. 异步执行多 Agent 编排（案件上下文已提前组装，异步线程直接使用）
+        // 8. 异步执行多 Agent 编排（案件上下文与对话历史已提前组装，异步线程直接使用）
         asyncTaskExecutor.execute(() -> {
             try {
                 FinalLegalAnswer answer = supervisorAgentService.execute(
                         dto.getQuery(), conversationId, messageId,
-                        caseContext, event -> sendSseEvent(emitter, event));
+                        caseContext, chatHistory, event -> sendSseEvent(emitter, event));
 
                 // 8. 保存 assistant 消息（最终回答的 JSON）
                 String answerJson = JSONUtil.toJsonStr(answer);

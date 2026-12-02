@@ -39,4 +39,14 @@ public interface SupervisorAgentService {
     FinalLegalAnswer execute(String userQuery, Long conversationId, Long messageId,
                              org.lexagent.model.vo.CaseContextVO caseContext,
                              Consumer<AgentEvent> eventCallback);
+
+    /**
+     * V2.0 多轮回溯：带案件上下文与对话历史的完整执行
+     *
+     * @param chatHistory 同会话历史消息（按时间升序，Controller 层限最近 N 条）
+     */
+    FinalLegalAnswer execute(String userQuery, Long conversationId, Long messageId,
+                             org.lexagent.model.vo.CaseContextVO caseContext,
+                             java.util.List<org.lexagent.model.vo.DialogMessage> chatHistory,
+                             Consumer<AgentEvent> eventCallback);
 }

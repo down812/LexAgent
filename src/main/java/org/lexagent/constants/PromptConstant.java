@@ -35,6 +35,11 @@ public class PromptConstant {
             6. 只返回 JSON，不要有任何解释性文字
             7. 若输入包含【案件档案上下文】：其中"已确认案件事实"是用户此前确认过的信息，可直接并入 facts（标注【档案】），不要在 missingInformation 中重复追问上下文已有信息
             8. 若输入包含证据清单/已上传证据：说明用户已有材料情况，missingInformation 不得建议补充已上传的材料
+            9. 若输入包含【对话历史】：这是同会话此前的问答。规则：
+               a. 历史中用户陈述过的事实并入 facts（标注【历史】），支持理解"那""它""第二种情况"等追问指代
+               b. 历史中 AI 已给出的结论只作背景参考，不得当成确定事实引用
+               c. missingInformation 不得重复追问历史中已回答过的信息
+            10. 只返回 JSON，不要有任何解释性文字
             """;
 
     public static final String CASE_ANALYSIS_USER_TEMPLATE = """
@@ -44,16 +49,16 @@ public class PromptConstant {
             """;
 
     /**
-     * V2.0 阶段五（CHAT-001）：带案件档案上下文的问题分析
+     * V2.0 阶段五（CHAT-001）+ 多轮回溯：带参考上下文（案件档案/对话历史）的问题分析
      */
     public static final String CASE_ANALYSIS_WITH_CONTEXT_USER_TEMPLATE = """
             【用户本次问题】
             %s
 
-            【案件档案上下文】
+            【参考上下文】
             %s
 
-            请结合案件档案与本次问题，输出结构化案件信息。
+            请结合参考上下文与本次问题，输出结构化案件信息。上下文中"案件档案""对话历史"按各自规则处理。
             """;
 
     // ==================== Legal Search Agent ====================

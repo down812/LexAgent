@@ -78,21 +78,34 @@ public class SupervisorAgentServiceImpl implements SupervisorAgentService {
     @Override
     public FinalLegalAnswer execute(String userQuery, Long conversationId, Long messageId,
                                     Consumer<AgentEvent> eventCallback) {
-        return execute(userQuery, conversationId, messageId, null, eventCallback);
+        return execute(userQuery, conversationId, messageId, null, null, eventCallback);
     }
 
     @Override
     public FinalLegalAnswer execute(String userQuery, Long conversationId, Long messageId,
                                     org.lexagent.model.vo.CaseContextVO caseContext,
                                     Consumer<AgentEvent> eventCallback) {
+        return execute(userQuery, conversationId, messageId, caseContext, null, eventCallback);
+    }
+
+    @Override
+    public FinalLegalAnswer execute(String userQuery, Long conversationId, Long messageId,
+                                    org.lexagent.model.vo.CaseContextVO caseContext,
+                                    List<org.lexagent.model.vo.DialogMessage> chatHistory,
+                                    Consumer<AgentEvent> eventCallback) {
         boolean withCase = caseContext != null;
-        log.info("[Supervisor] 开始编排，conversationId={}, query长度={}, 案件上下文={}",
-                conversationId, StrUtil.length(userQuery), withCase ? caseContext.getCaseNo() : "无");
+        log.info("[Supervisor] 开始编排，conversationId={}, query长度={}, 案件上下文={}, 历史消息={}",
+                conversationId, StrUtil.length(userQuery),
+                withCase ? caseContext.getCaseNo() : "无",
+                chatHistory != null ? chatHistory.size() : 0);
         long totalStart = System.currentTimeMillis();
         // 一次完整协作任务标识（V2.0 12.9 agent_tasks 扩展）
         String taskGroupId = java.util.UUID.randomUUID().toString();
         Long caseId = withCase ? caseContext.getCaseId() : null;
-        String contextText = withCase ? caseContext.toPromptText() : null;
+
+        // 多轮回溯：案件档案（可选）+ 对话历史（可选）合并为参考上下文，注入 Case Analysis Agent
+        String contextText = buildCombinedContext(caseContext, chatHistory);
+        boolean withContext = StrUtil.isNotBlank(contextText);
 
         // ========== 1. Case Analysis Agent ==========
         AgentTaskWrapper caseTask = startAgent(AgentConstant.AGENT_CASE_ANALYSIS,
@@ -220,6 +233,82 @@ public class SupervisorAgentServiceImpl implements SupervisorAgentService {
                 System.currentTimeMillis() - totalStart, reviewResult.getConfidenceScore(),
                 evidenceResult != null);
         return finalAnswer;
+    }
+
+    /**
+     * 多轮回溯（V2.0）：组装注入 Case Analysis Agent 的参考上下文。
+     * = 案件档案（可选）+ 对话历史（可选）
+     * 下游 Agent 只看 CaseAnalysisResult，历史事实由 Case Analysis Agent 并入 facts 后自然传递。
+     */
+    private String buildCombinedContext(org.lexagent.model.vo.CaseContextVO caseContext,
+                                        List<org.lexagent.model.vo.DialogMessage> chatHistory) {
+        String caseText = caseContext == null ? null : caseContext.toPromptText();
+        String historyText = buildHistoryText(chatHistory);
+        StringBuilder sb = new StringBuilder();
+        if (StrUtil.isNotBlank(caseText)) {
+            sb.append(caseText).append("\n\n");
+        }
+        if (StrUtil.isNotBlank(historyText)) {
+            sb.append(historyText);
+        }
+        return sb.length() == 0 ? null : sb.toString().trim();
+    }
+
+    /** 历史条数与单条长度限制（控制上下文规模） */
+    private static final int HISTORY_MAX_MESSAGES = 10;
+    private static final int HISTORY_USER_MAX = 500;
+    private static final int HISTORY_ANSWER_MAX = 300;
+
+    /**
+     * 对话历史文本化：
+     * - 仅取最近 N 条（Controller 层也已限流，双保险）
+     * - assistant 内容为 FinalLegalAnswer JSON，摘要化为【初步判断+情况分析】片段，
+     *   避免整段 JSON 挤占上下文
+     */
+    private String buildHistoryText(List<org.lexagent.model.vo.DialogMessage> chatHistory) {
+        if (chatHistory == null || chatHistory.isEmpty()) {
+            return null;
+        }
+        List<org.lexagent.model.vo.DialogMessage> recent = chatHistory.size() > HISTORY_MAX_MESSAGES
+                ? chatHistory.subList(chatHistory.size() - HISTORY_MAX_MESSAGES, chatHistory.size())
+                : chatHistory;
+        StringBuilder sb = new StringBuilder("【对话历史】（同会话此前的问答，可从中理解追问指代与已确认事实）\n");
+        for (org.lexagent.model.vo.DialogMessage m : recent) {
+            if (m == null || StrUtil.isBlank(m.getContent())) {
+                continue;
+            }
+            if (AgentConstant.ROLE_USER.equals(m.getRole())) {
+                sb.append("用户：").append(StrUtil.sub(m.getContent(), 0, HISTORY_USER_MAX)).append("\n");
+            } else {
+                sb.append("AI：").append(StrUtil.sub(summarizeAnswer(m.getContent()), 0, HISTORY_ANSWER_MAX)).append("\n");
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    /**
+     * assistant 回答摘要：FinalLegalAnswer JSON → 初步判断 + 情况分析拼接；
+     * 解析失败退化为截断原文。
+     */
+    private String summarizeAnswer(String content) {
+        try {
+            cn.hutool.json.JSONObject obj = JSONUtil.parseObj(content);
+            StringBuilder sb = new StringBuilder();
+            String judgment = obj.getStr("preliminaryJudgment");
+            String analysis = obj.getStr("caseAnalysis");
+            if (StrUtil.isNotBlank(judgment)) {
+                sb.append(judgment);
+            }
+            if (StrUtil.isNotBlank(analysis)) {
+                if (sb.length() > 0) {
+                    sb.append(" ");
+                }
+                sb.append(analysis);
+            }
+            return sb.length() > 0 ? sb.toString() : StrUtil.sub(content, 0, 200);
+        } catch (Exception e) {
+            return StrUtil.sub(content, 0, 200);
+        }
     }
 
     /**
