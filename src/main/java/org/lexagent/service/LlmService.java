@@ -43,4 +43,17 @@ public interface LlmService {
      * @return true 表示 ChatModel 已注入可用
      */
     boolean isAvailable();
+
+    /**
+     * V2.0 多模态调用：文本 + 图片附件（Spring AI Media）
+     * <p>
+     * 问诊附件中的图片以多模态方式传给 LLM，使模型能直接"看懂"图片内容。
+     * 底层模型不支持多模态时抛出异常，由调用方降级为纯文本（OCR 提取）链路。
+     *
+     * @param systemPrompt 系统提示词
+     * @param userMessage  用户消息（文本）
+     * @param media        图片附件列表（Spring AI Media）
+     * @return LLM 回复文本
+     */
+    String chatWithMedia(String systemPrompt, String userMessage, java.util.List<org.springframework.ai.content.Media> media);
 }

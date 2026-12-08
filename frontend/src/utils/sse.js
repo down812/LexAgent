@@ -22,14 +22,16 @@ export function fetchSSE(url, body, { onEvent, onError, onClose } = {}) {
 
   ;(async () => {
     try {
+      // V2.0：支持 FormData（问诊附件 multipart 上传）——不手动设 Content-Type，由浏览器带 boundary
+      const isForm = body instanceof FormData
       const resp = await fetch(`${baseURL}${url}`, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
           Accept: 'text/event-stream',
-          token: userStore.token || ''
+          token: userStore.token || '',
+          ...(isForm ? {} : { 'Content-Type': 'application/json' })
         },
-        body: JSON.stringify(body),
+        body: isForm ? body : JSON.stringify(body),
         signal: controller.signal
       })
 

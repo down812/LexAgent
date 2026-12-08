@@ -74,77 +74,92 @@ public class ChatController {
     private long agentTimeoutMs;
 
     /**
-     * 法律问诊（SSE 流式）
+     * 法律问诊（SSE 流式，V2.0 multipart 统一入口）
      * <p>
      * 前端使用 fetch() 消费 text/event-stream，响应头需携带 token。
-     * 事件序列：agent_start → agent_result → citation → content → done
+     * 事件序列：agent_start → agent_result → citation → answer_partial → content → done
      * <p>
-     * V2.0（CHAT-001/003）：可选传入 caseId ——
-     *   1. 同步完成案件权限校验与上下文组装（异步线程无登录态）；
-     *   2. 会话与案件建立关联（案件详情可查问诊记录）；
-     *   3. Supervisor 按请求类型决定是否插入 Evidence Analysis Agent。
-     * 未传 caseId 时完全保持 V1.0 流程。
+     * 参数（multipart/form-data）：
+     *   conversationId - 会话业务 UUID（前端生成）
+     *   query          - 用户本次问题
+     *   caseId         - 可选，案件 ID（注入案件上下文并关联会话）
+     *   files          - 可选，问诊附件（图片走 LLM 多模态 + OCR 兜底；文档提取文本入上下文）
      */
-    @PostMapping(value = "/consult", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PostMapping(value = "/consult", consumes = MediaType.MULTIPART_FORM_DATA_VALUE,
+            produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @Operation(summary = "法律智能问诊（SSE流式输出）",
-            description = "用户提交法律问题，系统通过多Agent协作生成法律回答，SSE实时推送处理过程；可传 caseId 注入案件上下文")
-    public SseEmitter consult(@Valid @RequestBody ChatRequestDTO dto) {
+            description = "用户提交法律问题与可选附件（图片/文档），系统通过多Agent协作生成法律回答，SSE实时推送处理过程")
+    public SseEmitter consult(
+            @RequestParam("conversationId") String conversationId,
+            @RequestParam("query") String query,
+            @RequestParam(value = "caseId", required = false) Long caseId,
+            @RequestParam(value = "files", required = false) List<MultipartFile> files) throws IOException {
         // 1. 同步获取登录用户ID（异步后 ThreadLocal 不可用）
         Long userId = LoginContext.getUserId();
         if (userId == null) {
             throw new BusinessException("用户未登录");
         }
+        if (StrUtil.isBlank(query)) {
+            throw new BusinessException("问题内容不能为空");
+        }
 
         // 2. 案件上下文（V2.0）：权限校验 + 组装必须在主线程完成
         org.lexagent.model.vo.CaseContextVO loadedContext = null;
-        if (dto.getCaseId() != null) {
-            loadedContext = caseContextService.load(dto.getCaseId()); // 内部含属主/管理员校验
+        if (caseId != null) {
+            loadedContext = caseContextService.load(caseId); // 内部含属主/管理员校验
         }
         final org.lexagent.model.vo.CaseContextVO caseContext = loadedContext;
 
-        log.info("法律问诊请求：userId={}, conversationId={}, query长度={}, caseId={}",
-                userId, dto.getConversationId(), StrUtil.length(dto.getQuery()), dto.getCaseId());
+        // 3. 问诊附件（V2.0）：主线程只读字节与类型判断（慢解析在 Supervisor 异步线程做）
+        List<org.lexagent.model.vo.ConsultAttachment> attachments = readAttachments(files);
+        String attachmentNames = attachments == null ? null
+                : attachments.stream()
+                        .map(org.lexagent.model.vo.ConsultAttachment::getFileName)
+                        .collect(java.util.stream.Collectors.joining("、"));
 
-        // 3. 创建/获取会话（conversationId 为前端生成的业务UUID，getOrCreate 后拿到自增主键 id）
-        Conversation conversation = conversationService.getOrCreate(
-                userId, dto.getConversationId(), dto.getQuery());
+        log.info("法律问诊请求：userId={}, conversationId={}, query长度={}, caseId={}, 附件={}",
+                userId, conversationId, StrUtil.length(query), caseId, attachmentNames);
+
+        // 4. 创建/获取会话（conversationId 为前端生成的业务UUID，getOrCreate 后拿到自增主键 id）
+        Conversation conversation = conversationService.getOrCreate(userId, conversationId, query);
         // 后续关联 messages/agent_tasks 均使用 conversations.id（自增主键）
-        final Long conversationId = conversation.getId();
+        final Long convId = conversation.getId();
 
-        // 4. 会话与案件关联（CHAT-003：每次问诊明确所属案件；已关联则跳过）
+        // 5. 会话与案件关联（CHAT-003：每次问诊明确所属案件；已关联则跳过）
         if (caseContext != null) {
-            caseService.linkConversationIfAbsent(caseContext.getCaseId(), conversationId);
+            caseService.linkConversationIfAbsent(caseContext.getCaseId(), convId);
         }
 
-        // 5. 多轮回溯：保存当前消息前查本会话历史（升序），注入模型（限最近10条）
+        // 6. 多轮回溯：保存当前消息前查本会话历史（升序），注入模型（限最近10条）
         List<org.lexagent.model.vo.DialogMessage> chatHistory =
-                messageService.listByConversation(conversationId).stream()
+                messageService.listByConversation(convId).stream()
                         .map(m -> org.lexagent.model.vo.DialogMessage.builder()
                                 .role(m.getRole())
                                 .content(m.getContent() == null ? "" : String.valueOf(m.getContent()))
                                 .build())
                         .collect(java.util.stream.Collectors.toList());
 
-        // 6. 保存用户消息
-        Message userMessage = messageService.save(conversationId,
-                "user", dto.getQuery());
+        // 7. 保存用户消息（附件名前缀，提供追溯）
+        String storedQuery = attachmentNames == null ? query
+                : "[附件：" + attachmentNames + "]\n" + query;
+        Message userMessage = messageService.save(convId, "user", storedQuery);
         final Long messageId = userMessage.getId();
 
-        // 7. 创建 SseEmitter，超时设为 Agent 超时 + 缓冲
+        // 8. 创建 SseEmitter，超时设为 Agent 超时 + 缓冲
         SseEmitter emitter = new SseEmitter(agentTimeoutMs + 30000);
 
-        // 8. 异步执行多 Agent 编排（案件上下文与对话历史已提前组装，异步线程直接使用）
+        // 9. 异步执行多 Agent 编排（案件上下文/对话历史/附件已提前组装，异步线程直接使用）
         asyncTaskExecutor.execute(() -> {
             try {
                 FinalLegalAnswer answer = supervisorAgentService.execute(
-                        dto.getQuery(), conversationId, messageId,
-                        caseContext, chatHistory, event -> sendSseEvent(emitter, event));
+                        query, convId, messageId,
+                        caseContext, chatHistory, attachments, event -> sendSseEvent(emitter, event));
 
-                // 8. 保存 assistant 消息（最终回答的 JSON）
+                // 保存 assistant 消息（最终回答的 JSON）
                 String answerJson = JSONUtil.toJsonStr(answer);
-                Message answerMessage = messageService.save(conversationId, "assistant", answerJson);
+                Message answerMessage = messageService.save(convId, "assistant", answerJson);
 
-                // 9. done 事件携带真实消息ID（V2.0 11.6：前端用于回答评价入口）
+                // done 事件携带真实消息ID（V2.0 11.6：前端用于回答评价入口）
                 sendSseEvent(emitter, AgentEvent.of(
                         "done", null, null,
                         java.util.Map.of("assistantMessageId", answerMessage.getId()),
@@ -176,6 +191,64 @@ public class ChatController {
     /**
      * 发送 SSE 事件
      */
+    /** 附件数量与单文件大小限制 */
+    private static final int MAX_FILES = 5;
+    private static final long MAX_FILE_SIZE = 15L * 1024 * 1024;
+
+    /**
+     * 读取问诊附件：主线程只做字节读取与类型判断（慢解析在 Supervisor 异步线程）。
+     * 类型按扩展名映射，mimeType 用于图片多模态调用。
+     */
+    private List<org.lexagent.model.vo.ConsultAttachment> readAttachments(List<MultipartFile> files) {
+        if (files == null || files.isEmpty()) {
+            return null;
+        }
+        if (files.size() > MAX_FILES) {
+            throw new BusinessException("附件数量超过限制（最多 " + MAX_FILES + " 个）");
+        }
+        List<org.lexagent.model.vo.ConsultAttachment> attachments = new ArrayList<>();
+        for (MultipartFile file : files) {
+            if (file.isEmpty()) {
+                continue;
+            }
+            if (file.getSize() > MAX_FILE_SIZE) {
+                throw new BusinessException("附件「" + file.getOriginalFilename() + "」超过 15MB 大小限制");
+            }
+            String name = StrUtil.blankToDefault(file.getOriginalFilename(), "attachment");
+            String lower = name.toLowerCase();
+            String fileType;
+            String mimeType;
+            if (lower.endsWith(".pdf")) {
+                fileType = "PDF"; mimeType = "application/pdf";
+            } else if (lower.endsWith(".docx") || lower.endsWith(".doc")) {
+                fileType = "DOCX"; mimeType = "application/msword";
+            } else if (lower.endsWith(".txt")) {
+                fileType = "TXT"; mimeType = "text/plain";
+            } else if (lower.endsWith(".md")) {
+                fileType = "MD"; mimeType = "text/markdown";
+            } else if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
+                fileType = "IMAGE"; mimeType = "image/jpeg";
+            } else if (lower.endsWith(".png")) {
+                fileType = "IMAGE"; mimeType = "image/png";
+            } else if (lower.endsWith(".bmp")) {
+                fileType = "IMAGE"; mimeType = "image/bmp";
+            } else {
+                throw new BusinessException("不支持的附件类型：" + name + "（支持 PDF/DOCX/TXT/MD/图片）");
+            }
+            try {
+                attachments.add(org.lexagent.model.vo.ConsultAttachment.builder()
+                        .fileName(name)
+                        .fileType(fileType)
+                        .mimeType(mimeType)
+                        .dataBytes(file.getBytes())
+                        .build());
+            } catch (IOException e) {
+                throw new BusinessException("读取附件「" + name + "」失败：" + e.getMessage());
+            }
+        }
+        return attachments.isEmpty() ? null : attachments;
+    }
+
     private void sendSseEvent(SseEmitter emitter, AgentEvent event) {
         try {
             emitter.send(SseEmitter.event()

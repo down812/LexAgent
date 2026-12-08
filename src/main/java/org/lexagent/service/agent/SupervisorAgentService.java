@@ -49,4 +49,16 @@ public interface SupervisorAgentService {
                              org.lexagent.model.vo.CaseContextVO caseContext,
                              java.util.List<org.lexagent.model.vo.DialogMessage> chatHistory,
                              Consumer<AgentEvent> eventCallback);
+
+    /**
+     * V2.0 多轮回溯 + 问诊附件：完整执行
+     *
+     * @param chatHistory 同会话历史消息（按时间升序，Controller 层限最近 N 条）
+     * @param attachments 问诊附件（图片走多模态；文档/图片文本解析后并入上下文）
+     */
+    FinalLegalAnswer execute(String userQuery, Long conversationId, Long messageId,
+                             org.lexagent.model.vo.CaseContextVO caseContext,
+                             java.util.List<org.lexagent.model.vo.DialogMessage> chatHistory,
+                             java.util.List<org.lexagent.model.vo.ConsultAttachment> attachments,
+                             Consumer<AgentEvent> eventCallback);
 }

@@ -101,4 +101,39 @@ public class LlmServiceImpl implements LlmService {
     public boolean isAvailable() {
         return chatModel != null;
     }
+
+    @Override
+    public String chatWithMedia(String systemPrompt, String userMessage,
+                                java.util.List<org.springframework.ai.content.Media> media) {
+        if (!isAvailable()) {
+            throw new RuntimeException(AgentConstant.LLM_CALL_FAILED);
+        }
+        if (media == null || media.isEmpty()) {
+            return chat(systemPrompt, userMessage);
+        }
+        if (StrUtil.isBlank(userMessage)) {
+            return "";
+        }
+        try {
+            // 多模态消息：UserMessage 携带图片 Media（模型直接"看"图片内容）
+            org.springframework.ai.chat.messages.UserMessage userMsg =
+                    org.springframework.ai.chat.messages.UserMessage.builder()
+                            .text(userMessage)
+                            .media(media)
+                            .build();
+            Prompt prompt;
+            if (StrUtil.isNotBlank(systemPrompt)) {
+                prompt = new Prompt(List.of(new SystemMessage(systemPrompt), userMsg));
+            } else {
+                prompt = new Prompt(userMsg);
+            }
+            ChatResponse response = chatModel.call(prompt);
+            String text = response.getResult().getOutput().getText();
+            log.info("LLM 多模态调用完成，图片数={}，回复长度={}", media.size(), StrUtil.length(text));
+            return text;
+        } catch (Exception e) {
+            log.warn("LLM 多模态调用失败（将降级为纯文本链路）：{}", e.getMessage());
+            throw new RuntimeException(AgentConstant.LLM_CALL_FAILED + "：" + e.getMessage(), e);
+        }
+    }
 }

@@ -94,6 +94,12 @@
           <template v-if="msg.role === 'user'">
             <div class="msg-avatar"><el-avatar :size="34">我</el-avatar></div>
             <div class="msg-content">
+              <div v-if="msg.attachments?.length" class="msg-attachments">
+                <div v-for="(a, i) in msg.attachments" :key="i" class="attachment-chip">
+                  <el-icon><Document /></el-icon>
+                  <span class="att-name">{{ a }}</span>
+                </div>
+              </div>
               <div class="msg-body"><div class="user-text">{{ msg.content }}</div></div>
             </div>
           </template>
@@ -165,6 +171,14 @@
         </div>
 
         <div class="input-box">
+          <!-- 问诊附件（V2.0）：随问诊一起发送，图片走多模态、文档提取文本 -->
+          <div v-if="selectedFiles.length" class="attachment-bar">
+            <div v-for="(f, i) in selectedFiles" :key="i" class="attachment-chip">
+              <el-icon><Document /></el-icon>
+              <span class="att-name">{{ f.name }}</span>
+              <el-icon class="att-remove" @click="removeSelectedFile(i)"><CircleCloseFilled /></el-icon>
+            </div>
+          </div>
           <el-input
             v-model="inputText"
             type="textarea"
@@ -175,6 +189,13 @@
             @keydown.ctrl.enter="sendQuery"
           />
           <div class="input-bottom">
+            <input ref="fileInputRef" type="file" multiple accept=".pdf,.docx,.txt,.md,.jpg,.jpeg,.png,.bmp" style="display: none" @change="onPickFiles" />
+            <el-tooltip content="附带文件提问：图片由 AI 直接识别（多模态），文档提取文本（≤15MB，最多 5 个）" placement="top">
+              <el-button text class="ocr-toggle" :disabled="streaming" @click="fileInputRef?.click()">
+                <el-icon><Paperclip /></el-icon>
+                <span>添加附件</span>
+              </el-button>
+            </el-tooltip>
             <el-tooltip content="上传图片/PDF识别文字提问" placement="top">
               <el-button text class="ocr-toggle" @click="ocrVisible = !ocrVisible">
                 <el-icon><Picture /></el-icon>
@@ -207,7 +228,9 @@ import {
   Upload,
   Picture,
   Document,
-  Folder
+  Folder,
+  Paperclip,
+  CircleCloseFilled
 } from '@element-plus/icons-vue'
 import {
   listConversations,
@@ -467,6 +490,32 @@ async function removeConversation(id) {
   }
 }
 
+// ===== 问诊附件（V2.0）：随问诊一起发送，统一走 /chat/consult multipart 接口 =====
+const fileInputRef = ref(null)
+const selectedFiles = ref([])
+const MAX_FILES = 5
+const MAX_FILE_SIZE = 15 * 1024 * 1024
+
+function onPickFiles(e) {
+  const picked = Array.from(e.target.files || [])
+  e.target.value = '' // 允许重复选择同一文件
+  for (const f of picked) {
+    if (selectedFiles.value.length >= MAX_FILES) {
+      ElMessage.warning(`附件数量超过限制（最多 ${MAX_FILES} 个）`)
+      break
+    }
+    if (f.size > MAX_FILE_SIZE) {
+      ElMessage.warning(`附件「${f.name}」超过 15MB 大小限制`)
+      continue
+    }
+    selectedFiles.value.push(f)
+  }
+}
+
+function removeSelectedFile(i) {
+  selectedFiles.value.splice(i, 1)
+}
+
 async function sendQuery() {
   const query = inputText.value.trim()
   if (!query || streaming.value) return
@@ -476,8 +525,19 @@ async function sendQuery() {
     currentConversationId.value = generateConversationId()
   }
 
-  messages.value.push({ id: Date.now(), role: 'user', content: query })
+  const attachments = selectedFiles.value.map((f) => f.name)
+  messages.value.push({ id: Date.now(), role: 'user', content: query, attachments })
   inputText.value = ''
+
+  // FormData：统一走 multipart 接口（无附件时 files 字段省略）
+  const formData = new FormData()
+  formData.append('conversationId', currentConversationId.value)
+  formData.append('query', query)
+  if (caseId.value) formData.append('caseId', String(caseId.value))
+  for (const f of selectedFiles.value) {
+    formData.append('files', f)
+  }
+  selectedFiles.value = []
 
   streaming.value = true
   streamFinished.value = false
@@ -496,11 +556,7 @@ async function sendQuery() {
 
   sseController.value = fetchSSE(
     '/chat/consult',
-    {
-      conversationId: currentConversationId.value,
-      query,
-      caseId: caseId.value || undefined
-    },
+    formData,
     {
       onEvent(obj, raw) {
         handleSSEEvent(obj, raw)
@@ -963,6 +1019,47 @@ function appendOcrText(r) {
 .ocr-error {
   color: var(--color-danger);
   font-size: 13px;
+}
+/* 问诊附件（V2.0） */
+.attachment-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border-light);
+  border-radius: 16px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--color-text);
+  max-width: 220px;
+}
+.attachment-chip .att-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.attachment-chip .att-remove {
+  cursor: pointer;
+  color: var(--color-text-muted);
+}
+.attachment-chip .att-remove:hover {
+  color: var(--color-danger);
+}
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+  justify-content: flex-end;
+}
+.msg-row.assistant .msg-attachments {
+  justify-content: flex-start;
 }
 .input-box {
   border: 1px solid var(--color-border);

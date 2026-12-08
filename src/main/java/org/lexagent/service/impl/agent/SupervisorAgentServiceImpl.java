@@ -62,6 +62,10 @@ public class SupervisorAgentServiceImpl implements SupervisorAgentService {
     @Autowired
     private AgentTaskService agentTaskService;
 
+    /** V2.0 问诊附件文本解析（图片 OCR / 文档提取） */
+    @Autowired
+    private org.lexagent.service.DocumentParseService documentParseService;
+
     @Value("${lexagent.rag.agent.search-top-k:5}")
     private int searchTopK;
 
@@ -93,18 +97,37 @@ public class SupervisorAgentServiceImpl implements SupervisorAgentService {
                                     org.lexagent.model.vo.CaseContextVO caseContext,
                                     List<org.lexagent.model.vo.DialogMessage> chatHistory,
                                     Consumer<AgentEvent> eventCallback) {
+        return execute(userQuery, conversationId, messageId, caseContext, chatHistory, null, eventCallback);
+    }
+
+    @Override
+    public FinalLegalAnswer execute(String userQuery, Long conversationId, Long messageId,
+                                    org.lexagent.model.vo.CaseContextVO caseContext,
+                                    List<org.lexagent.model.vo.DialogMessage> chatHistory,
+                                    List<org.lexagent.model.vo.ConsultAttachment> attachments,
+                                    Consumer<AgentEvent> eventCallback) {
         boolean withCase = caseContext != null;
-        log.info("[Supervisor] 开始编排，conversationId={}, query长度={}, 案件上下文={}, 历史消息={}",
+        log.info("[Supervisor] 开始编排，conversationId={}, query长度={}, 案件上下文={}, 历史消息={}, 问诊附件={}",
                 conversationId, StrUtil.length(userQuery),
                 withCase ? caseContext.getCaseNo() : "无",
-                chatHistory != null ? chatHistory.size() : 0);
+                chatHistory != null ? chatHistory.size() : 0,
+                attachments != null ? attachments.size() : 0);
         long totalStart = System.currentTimeMillis();
         // 一次完整协作任务标识（V2.0 12.9 agent_tasks 扩展）
         String taskGroupId = java.util.UUID.randomUUID().toString();
         Long caseId = withCase ? caseContext.getCaseId() : null;
 
-        // 多轮回溯：案件档案（可选）+ 对话历史（可选）合并为参考上下文，注入 Case Analysis Agent
-        String contextText = buildCombinedContext(caseContext, chatHistory);
+        // 问诊附件（V2.0）：异步线程解析附件文本（图片 OCR/文档提取），图片保留原始字节走多模态
+        List<org.lexagent.model.vo.ConsultAttachment> resolved =
+                resolveAttachments(attachments);
+        List<org.lexagent.model.vo.ConsultAttachment> imageAttachments = resolved == null ? null
+                : resolved.stream()
+                        .filter(a -> "IMAGE".equals(a.getFileType()) && a.getDataBytes() != null
+                                && StrUtil.isNotBlank(a.getMimeType()))
+                        .collect(java.util.stream.Collectors.toList());
+
+        // 多轮回溯：案件档案（可选）+ 问诊附件（可选）+ 对话历史（可选）合并为参考上下文
+        String contextText = buildCombinedContext(caseContext, chatHistory, resolved);
         boolean withContext = StrUtil.isNotBlank(contextText);
 
         // ========== 1. Case Analysis Agent ==========
@@ -113,7 +136,7 @@ public class SupervisorAgentServiceImpl implements SupervisorAgentService {
                 userQuery, eventCallback);
         CaseAnalysisResult caseAnalysis;
         try {
-            caseAnalysis = caseAnalysisAgent.analyze(userQuery, contextText);
+            caseAnalysis = caseAnalysisAgent.analyze(userQuery, contextText, imageAttachments);
         } catch (Exception e) {
             failAgent(caseTask, e.getMessage(), eventCallback);
             throw e;
@@ -281,17 +304,86 @@ public class SupervisorAgentServiceImpl implements SupervisorAgentService {
     }
 
     /**
+     * 问诊附件解析（V2.0）：写入临时文件 → DocumentParseService 提取文本
+     * （PDF/DOCX/TXT/MD 直接解析；IMAGE 内部走 OCR 微服务）。
+     * 解析失败不阻断（该附件视为无文本），临时文件用后即删。
+     */
+    private List<org.lexagent.model.vo.ConsultAttachment> resolveAttachments(
+            List<org.lexagent.model.vo.ConsultAttachment> attachments) {
+        if (attachments == null || attachments.isEmpty()) {
+            return null;
+        }
+        for (org.lexagent.model.vo.ConsultAttachment att : attachments) {
+            if (att.getExtractedText() != null || att.getDataBytes() == null) {
+                continue;
+            }
+            java.nio.file.Path tmp = null;
+            try {
+                String ext = "";
+                if (StrUtil.isNotBlank(att.getFileName())
+                        && att.getFileName().lastIndexOf('.') >= 0) {
+                    ext = att.getFileName().substring(att.getFileName().lastIndexOf('.'));
+                }
+                tmp = java.nio.file.Files.createTempFile("consult-", ext);
+                java.nio.file.Files.write(tmp, att.getDataBytes());
+                att.setExtractedText(documentParseService.parse(tmp.toString(), att.getFileType()));
+            } catch (Exception e) {
+                log.warn("问诊附件[{}]解析失败：{}", att.getFileName(), e.getMessage());
+                att.setExtractedText("");
+            } finally {
+                if (tmp != null) {
+                    try {
+                        java.nio.file.Files.deleteIfExists(tmp);
+                    } catch (Exception ignore) {
+                        // 忽略临时文件清理失败
+                    }
+                }
+            }
+        }
+        return attachments;
+    }
+
+    /** 单附件文本长度限制（控制上下文规模） */
+    private static final int ATTACHMENT_TEXT_MAX = 2000;
+
+    /**
+     * 附件文本段落：拼入参考上下文（图片的 OCR 文本在此，多模态图片另有 Media 直传）
+     */
+    private String buildAttachmentText(List<org.lexagent.model.vo.ConsultAttachment> attachments) {
+        if (attachments == null || attachments.isEmpty()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder("【问诊附件】用户本次问题附带以下材料：\n");
+        int idx = 1;
+        for (org.lexagent.model.vo.ConsultAttachment att : attachments) {
+            if (StrUtil.isBlank(att.getExtractedText())) {
+                continue;
+            }
+            sb.append("附件").append(idx).append("（")
+              .append(StrUtil.blankToDefault(att.getFileName(), "未命名")).append("）：\n")
+              .append(StrUtil.sub(att.getExtractedText(), 0, ATTACHMENT_TEXT_MAX)).append("\n\n");
+            idx++;
+        }
+        return idx == 1 ? null : sb.toString().trim();
+    }
+
+    /**
      * 多轮回溯（V2.0）：组装注入 Case Analysis Agent 的参考上下文。
      * = 案件档案（可选）+ 对话历史（可选）
      * 下游 Agent 只看 CaseAnalysisResult，历史事实由 Case Analysis Agent 并入 facts 后自然传递。
      */
     private String buildCombinedContext(org.lexagent.model.vo.CaseContextVO caseContext,
-                                        List<org.lexagent.model.vo.DialogMessage> chatHistory) {
+                                        List<org.lexagent.model.vo.DialogMessage> chatHistory,
+                                        List<org.lexagent.model.vo.ConsultAttachment> attachments) {
         String caseText = caseContext == null ? null : caseContext.toPromptText();
+        String attachText = buildAttachmentText(attachments);
         String historyText = buildHistoryText(chatHistory);
         StringBuilder sb = new StringBuilder();
         if (StrUtil.isNotBlank(caseText)) {
             sb.append(caseText).append("\n\n");
+        }
+        if (StrUtil.isNotBlank(attachText)) {
+            sb.append(attachText).append("\n\n");
         }
         if (StrUtil.isNotBlank(historyText)) {
             sb.append(historyText);

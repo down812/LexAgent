@@ -30,23 +30,51 @@ public class CaseAnalysisAgentServiceImpl implements CaseAnalysisAgentService {
 
     @Override
     public CaseAnalysisResult analyze(String userQuery) {
-        return analyze(userQuery, null);
+        return analyze(userQuery, null, null);
     }
 
     @Override
     public CaseAnalysisResult analyze(String userQuery, String caseContextText) {
+        return analyze(userQuery, caseContextText, null);
+    }
+
+    @Override
+    public CaseAnalysisResult analyze(String userQuery, String caseContextText,
+                                      java.util.List<org.lexagent.model.vo.ConsultAttachment> imageAttachments) {
         if (StrUtil.isBlank(userQuery)) {
             throw new BusinessException(AgentConstant.MESSAGE_CONTENT_EMPTY);
         }
 
         boolean withContext = StrUtil.isNotBlank(caseContextText);
-        log.info("[CaseAnalysis] 开始分析用户问题，长度={}, 含案件上下文={}", userQuery.length(), withContext);
+        log.info("[CaseAnalysis] 开始分析用户问题，长度={}, 含参考上下文={}, 图片附件={}",
+                userQuery.length(), withContext,
+                imageAttachments != null ? imageAttachments.size() : 0);
         long start = System.currentTimeMillis();
 
         String userPrompt = withContext
                 ? PromptConstant.CASE_ANALYSIS_WITH_CONTEXT_USER_TEMPLATE.formatted(userQuery, caseContextText)
                 : String.format(PromptConstant.CASE_ANALYSIS_USER_TEMPLATE, userQuery);
-        String llmResponse = llmService.chat(PromptConstant.CASE_ANALYSIS_SYSTEM, userPrompt);
+
+        // V2.0 多模态：图片附件优先以 Media 方式传给 LLM（模型直接看图）；
+        // 失败（模型不支持/网络问题）自动降级为纯文本链路——附件 OCR/解析文本已在上下文中，不丢信息
+        String llmResponse;
+        if (imageAttachments != null && !imageAttachments.isEmpty()) {
+            try {
+                java.util.List<org.springframework.ai.content.Media> media = new ArrayList<>();
+                for (org.lexagent.model.vo.ConsultAttachment att : imageAttachments) {
+                    media.add(new org.springframework.ai.content.Media(
+                            org.springframework.util.MimeTypeUtils.parseMimeType(att.getMimeType()),
+                            new org.springframework.core.io.ByteArrayResource(att.getDataBytes())));
+                }
+                llmResponse = llmService.chatWithMedia(
+                        PromptConstant.CASE_ANALYSIS_SYSTEM, userPrompt, media);
+            } catch (Exception e) {
+                log.warn("[CaseAnalysis] 多模态调用降级为纯文本：{}", e.getMessage());
+                llmResponse = llmService.chat(PromptConstant.CASE_ANALYSIS_SYSTEM, userPrompt);
+            }
+        } else {
+            llmResponse = llmService.chat(PromptConstant.CASE_ANALYSIS_SYSTEM, userPrompt);
+        }
         String json = llmService.extractJson(llmResponse);
 
         CaseAnalysisResult result;
