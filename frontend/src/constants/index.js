@@ -139,6 +139,7 @@ export const SSE_EVENT = {
   AGENT_START: 'agent_start',
   AGENT_RESULT: 'agent_result',
   CITATION: 'citation',
+  ANSWER_PARTIAL: 'answer_partial',
   CONTENT: 'content',
   DONE: 'done',
   ERROR: 'error'

@@ -135,12 +135,19 @@ public class SupervisorAgentServiceImpl implements SupervisorAgentService {
                 failAgent(evidenceTask, e.getMessage(), eventCallback);
                 evidenceResult = null;
             }
-            if (evidenceResult != null) {
-                String evidenceJson = JSONUtil.toJsonStr(evidenceResult);
-                successAgent(evidenceTask, evidenceJson, eventCallback,
-                        "证据分析完成，发现 " + evidenceResult.getMissingEvidence().size() + " 项缺失");
-            }
+        if (evidenceResult != null) {
+            String evidenceJson = JSONUtil.toJsonStr(evidenceResult);
+            successAgent(evidenceTask, evidenceJson, eventCallback,
+                    "证据分析完成，发现 " + evidenceResult.getMissingEvidence().size() + " 项缺失");
+            // 字段级流式（V2.0）：证据引用/缺失证据已就绪，立即推送
+            pushPartialAnswer(eventCallback, FinalLegalAnswer.builder()
+                    .evidenceReferences(evidenceResult.getKeyFindings().isEmpty()
+                            ? null : evidenceResult.getKeyFindings())
+                    .missingInfo(evidenceResult.getMissingEvidence().isEmpty()
+                            ? null : evidenceResult.getMissingEvidence())
+                    .build(), "证据引用");
         }
+    }
 
         // ========== 2.5 案件上下文合并（供 Legal Analysis / Reviewer 感知证据情况） ==========
         if (withCase) {
@@ -191,6 +198,15 @@ public class SupervisorAgentServiceImpl implements SupervisorAgentService {
         successAgent(analysisTask, analysisJson, eventCallback,
                 "法律分析完成");
 
+        // 字段级流式（V2.0）：法律分析完成，主要回答内容已就绪，立即推送
+        // （初步判断此时已可生成：依赖 caseAnalysis + legalIssues）
+        pushPartialAnswer(eventCallback, FinalLegalAnswer.builder()
+                .preliminaryJudgment(buildPreliminaryJudgment(caseAnalysis, legalAnalysis))
+                .legalBasis(legalAnalysis.getLegalBasis())
+                .caseAnalysis(legalAnalysis.getCaseAnalysis())
+                .suggestions(legalAnalysis.getSuggestions())
+                .build(), "回答内容");
+
         // ========== 5. Reviewer Agent（V2.0 含证据核验） ==========
         AgentTaskWrapper reviewTask = startAgent(AgentConstant.AGENT_REVIEWER,
                 AgentConstant.AGENT_NAME_REVIEWER, conversationId, messageId, caseId, taskGroupId,
@@ -213,6 +229,16 @@ public class SupervisorAgentServiceImpl implements SupervisorAgentService {
         successAgent(reviewTask, reviewJson, eventCallback,
                 "法律依据核验完成，可信度：" + reviewResult.getConfidenceScore());
 
+        // 字段级流式（V2.0）：核验完成，可信度/审核结论/修正建议已就绪，立即推送
+        FinalLegalAnswer reviewed = buildFinalAnswer(caseAnalysis, legalAnalysis, reviewResult, evidenceResult);
+        pushPartialAnswer(eventCallback, FinalLegalAnswer.builder()
+                .confidenceScore(reviewed.getConfidenceScore())
+                .reviewPassed(reviewed.getReviewPassed())
+                .suggestions(reviewed.getSuggestions())
+                .missingInfo(reviewed.getMissingInfo())
+                .riskWarning(reviewed.getRiskWarning())
+                .build(), "审核结论");
+
         // ========== 6. 最终回答组装（含 CHAT-002 追问信息） ==========
         FinalLegalAnswer finalAnswer = buildFinalAnswer(caseAnalysis, legalAnalysis, reviewResult, evidenceResult);
 
@@ -233,6 +259,25 @@ public class SupervisorAgentServiceImpl implements SupervisorAgentService {
                 System.currentTimeMillis() - totalStart, reviewResult.getConfidenceScore(),
                 evidenceResult != null);
         return finalAnswer;
+    }
+
+    /**
+     * 字段级流式（V2.0）：推送 FinalLegalAnswer 中已就绪的字段。
+     * 前端收到 answer_partial 事件后合并渲染并做打字机动画；
+     * 最终仍以 content 全量事件为准（落库与一致性兜底）。
+     */
+    private void pushPartialAnswer(Consumer<AgentEvent> eventCallback,
+                                   FinalLegalAnswer partial, String message) {
+        if (eventCallback == null || partial == null) {
+            return;
+        }
+        try {
+            eventCallback.accept(AgentEvent.of(AgentConstant.SSE_ANSWER_PARTIAL, null, null,
+                    partial, message));
+        } catch (Exception e) {
+            // 推送失败不影响编排主流程
+            log.warn("answer_partial 推送失败: {}", e.getMessage());
+        }
     }
 
     /**

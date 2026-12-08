@@ -113,6 +113,14 @@
           <div class="msg-content">
             <div class="msg-role">LexAgent</div>
             <AgentProgress :events="sseEvents" :finished="streamFinished" />
+            <!-- V2.0 字段级流式：已就绪字段渐进渲染 + 打字机（串行链） -->
+            <StreamingAnswer
+              v-if="streamingAnswer"
+              :answer="streamingAnswer"
+              :all-received="answerReceived"
+              @typing-finished="finishStreaming"
+              class="streaming-block"
+            />
             <div v-if="citations.length" class="citation-preview">
               <div class="cit-title">
                 <el-icon><Reading /></el-icon> 检索到的法律依据
@@ -213,6 +221,7 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import LegalAnswer from '@/components/LegalAnswer.vue'
 import AgentProgress from '@/components/AgentProgress.vue'
+import StreamingAnswer from '@/components/StreamingAnswer.vue'
 
 const conversations = ref([])
 const currentConversationId = ref(null) // null=未选择/全新会话；新会话由前端生成 UUID
@@ -224,6 +233,13 @@ const sseEvents = ref([])
 const citations = ref([])
 const sseController = ref(null)
 const messagesRef = ref(null)
+// V2.0 字段级流式：answer_partial 事件合并出的渐进回答（StreamingAnswer 打字机渲染）
+const streamingAnswer = ref(null)
+// 全部字段已推送（CONTENT 已到达）；等打字队列打完后再切换最终回答
+const answerReceived = ref(false)
+let pendingFinal = null // CONTENT 暂存的完整回答
+let pendingRealId = null // DONE 携带的 assistant 真实消息ID
+let typingGuardTimer = null // 防呆：打字链卡死时强制切换
 
 const ocrVisible = ref(false)
 const ocrLoading = ref(false)
@@ -312,7 +328,15 @@ async function loadConversations() {
         .filter((c) => c.id)
     } else {
       const res = await listConversations()
-      list = res.data || []
+      // 统一用业务 UUID（conversationId）作为会话选择键。
+      // 不能用 VO.id（自增主键）：发送时后端 getOrCreate 按 conversation_id 字段
+      // （存的是 UUID）查询，传主键数字查不到 → 每次发送都会创建新会话
+      list = (res.data || []).map((c) => ({
+        id: c.conversationId,
+        title: c.title,
+        createdAt: c.createdAt,
+        updatedAt: c.updatedAt
+      }))
     }
     conversations.value = list
 
@@ -459,6 +483,14 @@ async function sendQuery() {
   streamFinished.value = false
   sseEvents.value = []
   citations.value = []
+  streamingAnswer.value = null // V2.0 重置渐进回答
+  answerReceived.value = false
+  pendingFinal = null
+  pendingRealId = null
+  if (typingGuardTimer) {
+    clearTimeout(typingGuardTimer)
+    typingGuardTimer = null
+  }
 
   await scrollToBottom()
 
@@ -474,11 +506,16 @@ async function sendQuery() {
         handleSSEEvent(obj, raw)
       },
       onError(err) {
+        finishStreaming() // 幂等：无 pendingFinal 时仅清理状态
         streaming.value = false
         ElMessage.error('请求失败：' + (err.message || '网络异常'))
       },
       onClose() {
-        streaming.value = false
+        // SSE 连接关闭在 done 之后：此时打字链可能还没打完，
+        // 若已有完整回答暂存则等 typing-finished 再关闭流式行
+        if (!answerReceived.value) {
+          streaming.value = false
+        }
       }
     }
   )
@@ -491,36 +528,32 @@ function handleSSEEvent(obj, raw) {
     sseEvents.value.push(obj)
   }
 
+  if (event === SSE_EVENT.ANSWER_PARTIAL) {
+    // V2.0 字段级流式：合并已就绪字段（后端分批推送，浅合并即可）
+    streamingAnswer.value = { ...(streamingAnswer.value || {}), ...(obj.data || {}) }
+  }
+
   if (event === SSE_EVENT.CITATION) {
     citations.value = obj.data || []
   }
 
   if (event === SSE_EVENT.CONTENT) {
+    // 全量回答已就绪：暂存不立即渲染，等 StreamingAnswer 打字链完成再切换
     const answer = obj.data
     if (answer) {
-      messages.value.push({
-        id: Date.now(),
-        role: 'assistant',
-        content: JSON.stringify(answer),
-        parsedAnswer: answer
-      })
-      citations.value = []
+      pendingFinal = answer
+      answerReceived.value = true
+      // 防呆兜底：打字链异常卡死 20 秒后强制切换
+      if (typingGuardTimer) clearTimeout(typingGuardTimer)
+      typingGuardTimer = setTimeout(() => finishStreaming(), 20000)
     }
   }
 
   if (event === SSE_EVENT.DONE) {
     streamFinished.value = true
-    streaming.value = false
-    // V2.0（11.6 评价入口）：done 事件携带 assistant 真实消息ID，回填到最后一条回答
-    const realId = obj.data?.assistantMessageId
-    if (realId) {
-      for (let i = messages.value.length - 1; i >= 0; i--) {
-        if (messages.value[i].role === 'assistant') {
-          messages.value[i].id = realId
-          break
-        }
-      }
-    }
+    // streaming 保持 true：流式行等打字链完成（finishStreaming）后关闭
+    // V2.0（11.6 评价入口）：done 事件携带 assistant 真实消息ID，切换最终回答时使用
+    pendingRealId = obj.data?.assistantMessageId || null
     loadConversations()
   }
 
@@ -530,6 +563,31 @@ function handleSSEEvent(obj, raw) {
     ElMessage.error(obj.message || '处理失败')
   }
 
+  scrollToBottom()
+}
+
+/**
+ * 打字链完成（或防呆超时）后：渲染最终完整回答，关闭流式行
+ */
+function finishStreaming() {
+  if (typingGuardTimer) {
+    clearTimeout(typingGuardTimer)
+    typingGuardTimer = null
+  }
+  if (pendingFinal) {
+    messages.value.push({
+      id: pendingRealId || Date.now(),
+      role: 'assistant',
+      content: JSON.stringify(pendingFinal),
+      parsedAnswer: pendingFinal
+    })
+    pendingFinal = null
+  }
+  citations.value = []
+  streamingAnswer.value = null
+  answerReceived.value = false
+  pendingRealId = null
+  streaming.value = false
   scrollToBottom()
 }
 
@@ -604,6 +662,9 @@ function appendOcrText(r) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.streaming-block {
+  margin-top: 16px;
 }
 /* ============ 会话侧栏 ============ */
 .conv-sidebar {

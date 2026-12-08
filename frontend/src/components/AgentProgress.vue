@@ -50,8 +50,17 @@ watch(
   () => props.events,
   (evts) => {
     for (const evt of evts) {
-      const idx = agents.value.findIndex((a) => a.type === evt.agentType)
-      if (idx === -1) continue
+      let idx = agents.value.findIndex((a) => a.type === evt.agentType)
+      if (idx === -1) {
+        // V2.0：动态注册未预设的 Agent（如案件问诊时插入的证据分析 Agent），按执行顺序追加
+        agents.value.push({
+          type: evt.agentType,
+          name: AGENT_NAME[evt.agentType] || evt.agentName || evt.agentType,
+          status: 'pending',
+          message: ''
+        })
+        idx = agents.value.length - 1
+      }
       const agent = agents.value[idx]
       if (evt.event === SSE_EVENT.AGENT_START) {
         agent.status = 'running'

@@ -37,6 +37,8 @@ public class AgentConstant {
     public static final String SSE_AGENT_START = "agent_start";
     public static final String SSE_AGENT_RESULT = "agent_result";
     public static final String SSE_CITATION = "citation";
+    /** V2.0：字段级流式回答——Agent 完成后立即推送 FinalLegalAnswer 中已就绪的字段（前端渐进渲染+打字机） */
+    public static final String SSE_ANSWER_PARTIAL = "answer_partial";
     public static final String SSE_CONTENT = "content";
     public static final String SSE_DONE = "done";
     public static final String SSE_ERROR = "error";
