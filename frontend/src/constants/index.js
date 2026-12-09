@@ -123,7 +123,12 @@ export const AGENT_TYPE = {
   LEGAL_SEARCH: 'LEGAL_SEARCH',
   LEGAL_ANALYSIS: 'LEGAL_ANALYSIS',
   REVIEWER: 'REVIEWER',
-  EVIDENCE_ANALYSIS: 'EVIDENCE_ANALYSIS'
+  EVIDENCE_ANALYSIS: 'EVIDENCE_ANALYSIS',
+  // V3.0 文书链路
+  DOCUMENT_INTENT: 'DOCUMENT_INTENT',
+  DOCUMENT_DRAFT: 'DOCUMENT_DRAFT',
+  DOCUMENT_REVIEW: 'DOCUMENT_REVIEW',
+  DOCUMENT_MODIFY: 'DOCUMENT_MODIFY'
 }
 
 export const AGENT_NAME = {
@@ -131,8 +136,109 @@ export const AGENT_NAME = {
   [AGENT_TYPE.LEGAL_SEARCH]: '法律检索 Agent',
   [AGENT_TYPE.LEGAL_ANALYSIS]: '法律分析 Agent',
   [AGENT_TYPE.REVIEWER]: '核验审核 Agent',
-  [AGENT_TYPE.EVIDENCE_ANALYSIS]: '证据分析 Agent'
+  [AGENT_TYPE.EVIDENCE_ANALYSIS]: '证据分析 Agent',
+  [AGENT_TYPE.DOCUMENT_INTENT]: '文书意图识别 Agent',
+  [AGENT_TYPE.DOCUMENT_DRAFT]: '文书生成 Agent',
+  [AGENT_TYPE.DOCUMENT_REVIEW]: '文书审核 Agent',
+  [AGENT_TYPE.DOCUMENT_MODIFY]: '文书修改 Agent'
 }
+
+// ===== 文书类型（V3.0） =====
+export const DOCUMENT_TYPE = {
+  LABOR_ARBITRATION_APPLICATION: 'LABOR_ARBITRATION_APPLICATION',
+  CIVIL_COMPLAINT: 'CIVIL_COMPLAINT',
+  CIVIL_DEFENSE: 'CIVIL_DEFENSE'
+}
+
+export const DOCUMENT_TYPE_LABELS = {
+  [DOCUMENT_TYPE.LABOR_ARBITRATION_APPLICATION]: '劳动仲裁申请书',
+  [DOCUMENT_TYPE.CIVIL_COMPLAINT]: '民事起诉状',
+  [DOCUMENT_TYPE.CIVIL_DEFENSE]: '民事答辩状'
+}
+
+// ===== 文书状态（V3.0） =====
+export const DOC_STATUS = {
+  GENERATING: 'GENERATING',
+  NEEDS_INFO: 'NEEDS_INFO',
+  REVIEWING: 'REVIEWING',
+  DRAFT: 'DRAFT',
+  CONFIRMED: 'CONFIRMED',
+  ARCHIVED: 'ARCHIVED',
+  FAILED: 'FAILED'
+}
+
+export const DOC_STATUS_LABELS = {
+  [DOC_STATUS.GENERATING]: '生成中',
+  [DOC_STATUS.NEEDS_INFO]: '待补充',
+  [DOC_STATUS.REVIEWING]: '待审核',
+  [DOC_STATUS.DRAFT]: '草稿',
+  [DOC_STATUS.CONFIRMED]: '已确认',
+  [DOC_STATUS.ARCHIVED]: '已归档',
+  [DOC_STATUS.FAILED]: '生成失败'
+}
+
+export const DOC_STATUS_TAG = {
+  [DOC_STATUS.GENERATING]: 'primary',
+  [DOC_STATUS.NEEDS_INFO]: 'warning',
+  [DOC_STATUS.REVIEWING]: 'warning',
+  [DOC_STATUS.DRAFT]: 'primary',
+  [DOC_STATUS.CONFIRMED]: 'success',
+  [DOC_STATUS.ARCHIVED]: 'info',
+  [DOC_STATUS.FAILED]: 'danger'
+}
+
+// ===== 文书审核状态（V3.0） =====
+export const DOC_REVIEW_STATUS_LABELS = {
+  PENDING: '待审核',
+  PASSED: '审核通过',
+  RISK_EXISTS: '存在风险',
+  FAILED: '审核失败'
+}
+
+export const DOC_REVIEW_STATUS_TAG = {
+  PENDING: 'info',
+  PASSED: 'success',
+  RISK_EXISTS: 'warning',
+  FAILED: 'danger'
+}
+
+// ===== 文书生成结果状态（document_card / done 事件） =====
+export const DOC_RESULT_STATUS = {
+  NOT_DOCUMENT: 'NOT_DOCUMENT',
+  NEEDS_INFO: 'NEEDS_INFO',
+  DRAFT: 'DRAFT',
+  FAILED: 'FAILED'
+}
+
+// ===== 版本变更类型（V3.0） =====
+export const DOC_CHANGE_TYPE_LABELS = {
+  AI_GENERATE: 'AI 生成',
+  AI_MODIFY: 'AI 修改',
+  USER_EDIT: '用户编辑',
+  USER_CONFIRM: '用户确认',
+  RESTORE: '版本恢复'
+}
+
+// ===== 模板字段必填级别（V3.0 管理端模板编辑） =====
+export const DOC_REQUIRED_LEVEL_OPTIONS = [
+  { label: '必须补充（缺失时追问用户）', value: 'REQUIRED' },
+  { label: '建议补充', value: 'RECOMMENDED' },
+  { label: '可选', value: 'OPTIONAL' }
+]
+
+export const DOC_FIELD_SOURCE_OPTIONS = [
+  { label: '案件事实', value: 'caseFact' },
+  { label: '用户补充', value: 'userInput' },
+  { label: '案件事实+用户补充', value: 'caseFact+userInput' },
+  { label: '证据材料', value: 'caseEvidence' }
+]
+
+// ===== 模板章节内容类型（可视化编辑器） =====
+export const DOC_SECTION_CONTENT_TYPES = [
+  { label: '字段型（申请人信息等，逐项填写）', value: 'FIELDS' },
+  { label: '列表型（诉讼请求、证据清单等条目）', value: 'LIST' },
+  { label: '段落型（事实与理由等叙述）', value: 'PARAGRAPH' }
+]
 
 // ===== SSE 事件类型 =====
 export const SSE_EVENT = {
@@ -142,7 +248,12 @@ export const SSE_EVENT = {
   ANSWER_PARTIAL: 'answer_partial',
   CONTENT: 'content',
   DONE: 'done',
-  ERROR: 'error'
+  ERROR: 'error',
+  // V3.0 文书链路
+  DOCUMENT_INTENT: 'document_intent',
+  DOCUMENT_MISSING: 'document_missing',
+  DOCUMENT_REVIEW: 'document_review',
+  DOCUMENT_CARD: 'document_card'
 }
 
 // ===== 混合检索命中类型 =====

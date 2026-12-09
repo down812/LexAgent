@@ -179,10 +179,12 @@ const menuItems = computed(() => {
   const items = [
     { path: '/consult', title: '法律问诊', icon: 'ChatDotRound' },
     { path: '/cases', title: '案件管理', icon: 'Briefcase' },
+    { path: '/documents', title: '文书管理中心', icon: 'Document' },
     { path: '/search', title: '检索测试', icon: 'Search' }
   ]
   if (userStore.isAdmin) {
     items.splice(1, 0, { path: '/knowledge', title: '知识库管理', icon: 'FolderOpened' })
+    items.splice(2, 0, { path: '/templates', title: '文书模板管理', icon: 'SetUp' })
     items.push({ path: '/feedback-stats', title: '评价统计', icon: 'DataAnalysis' })
   }
   if (userStore.isSuperAdmin) {

@@ -43,6 +43,37 @@ public class AgentConstant {
     public static final String SSE_DONE = "done";
     public static final String SSE_ERROR = "error";
 
+    // ============ Agent 类型（V3.0 文书链路） ============
+    public static final String AGENT_DOCUMENT_INTENT = "DOCUMENT_INTENT";       // V3.0 文书意图识别
+    public static final String AGENT_DOCUMENT_DRAFT = "DOCUMENT_DRAFT";         // V3.0 文书生成
+    public static final String AGENT_DOCUMENT_REVIEW = "DOCUMENT_REVIEW";       // V3.0 文书审核
+    public static final String AGENT_DOCUMENT_MODIFY = "DOCUMENT_MODIFY";       // V3.0 文书对话式修改
+
+    public static final String AGENT_NAME_DOCUMENT_INTENT = "文书意图识别 Agent";
+    public static final String AGENT_NAME_DOCUMENT_DRAFT = "文书生成 Agent";
+    public static final String AGENT_NAME_DOCUMENT_REVIEW = "文书审核 Agent";
+    public static final String AGENT_NAME_DOCUMENT_MODIFY = "文书修改 Agent";
+
+    // ============ SSE 事件类型（V3.0 文书链路） ============
+    /** 文书意图识别结果推送 */
+    public static final String SSE_DOCUMENT_INTENT = "document_intent";
+    /** 待补充字段追问推送（不创建文书，等待用户补充） */
+    public static final String SSE_DOCUMENT_MISSING = "document_missing";
+    /** 文书审核结果推送 */
+    public static final String SSE_DOCUMENT_REVIEW = "document_review";
+    /** 文书卡片推送（文书已落库，前端展示卡片可打开编辑器） */
+    public static final String SSE_DOCUMENT_CARD = "document_card";
+
+    // ============ 文书生成结果状态 ============
+    /** 未识别到文书意图（普通咨询） */
+    public static final String DOC_RESULT_NOT_DOCUMENT = "NOT_DOCUMENT";
+    /** 识别到文书意图但存在必填缺失，等待用户补充 */
+    public static final String DOC_RESULT_NEEDS_INFO = "NEEDS_INFO";
+    /** 文书已生成并落库 */
+    public static final String DOC_RESULT_DRAFT = "DRAFT";
+    /** 文书生成失败 */
+    public static final String DOC_RESULT_FAILED = "FAILED";
+
     // ============ 错误消息 ============
     public static final String LLM_CALL_FAILED = "LLM 调用失败，请检查 DeepSeek API Key 配置";
     public static final String AGENT_EXECUTION_FAILED = "Agent 执行失败";

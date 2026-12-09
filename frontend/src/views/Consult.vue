@@ -1,5 +1,5 @@
 <template>
-  <div class="consult-page">
+  <div class="consult-page" :class="{ 'doc-mode': isDocMode, 'preview-only': isPreviewMode }">
     <aside class="conv-sidebar">
       <div class="conv-header">
         <div class="conv-header-title">
@@ -108,8 +108,15 @@
             <div class="msg-avatar"><el-avatar :size="34">AI</el-avatar></div>
             <div class="msg-content">
               <div class="msg-role">LexAgent</div>
-              <LegalAnswer v-if="msg.parsedAnswer" :answer="msg.parsedAnswer" :case-id="caseId" :message-id="msg.id" />
-              <div v-else class="markdown-body fallback-md" v-html="renderMarkdown(msg.content)"></div>
+              <!-- V3.0 文书卡片（历史消息恢复：DocumentGenerateResult JSON） -->
+              <DocumentCard
+                v-if="msg.docResult"
+                :result="msg.docResult"
+                @open-editor="openDocumentEditor"
+                @skip-missing="skipMissingRetry"
+              />
+              <LegalAnswer v-else-if="msg.parsedAnswer" :answer="msg.parsedAnswer" :case-id="caseId" :message-id="msg.id" />
+              <div v-else class="markdown-body fallback-md" v-html="renderMarkdown(msg.content)" />
             </div>
           </template>
         </div>
@@ -119,6 +126,14 @@
           <div class="msg-content">
             <div class="msg-role">LexAgent</div>
             <AgentProgress :events="sseEvents" :finished="streamFinished" />
+            <!-- V3.0 文书流式：意图识别/待补充/审核结果实时渲染 -->
+            <DocumentCard
+              v-if="docLiveResult"
+              :result="docLiveResult"
+              class="streaming-card"
+              @open-editor="openDocumentEditor"
+              @skip-missing="skipMissingRetry"
+            />
             <!-- V2.0 字段级流式：已就绪字段渐进渲染 + 打字机（串行链） -->
             <StreamingAnswer
               v-if="streamingAnswer"
@@ -140,6 +155,14 @@
       </div>
 
       <div class="chat-input">
+        <!-- V3.0 待补充状态提示条：引导用户回复补充信息，回复将续走文书链路 -->
+        <div v-if="pendingDocIntent && !streaming" class="doc-pending-bar">
+          <el-icon><EditPen /></el-icon>
+          <span class="pending-text">
+            正在补充「{{ pendingDocName }}」所需信息：请直接在下方回复补充内容（如姓名、身份证号、单位名称、仲裁请求、金额依据等），回复将自动提交给文书生成
+          </span>
+          <el-button link size="small" type="danger" @click="cancelPendingDoc()">取消生成</el-button>
+        </div>
         <div class="ocr-zone" v-if="ocrVisible">
           <el-upload
             :auto-upload="true"
@@ -183,13 +206,13 @@
             v-model="inputText"
             type="textarea"
             :rows="3"
-            placeholder="请描述您的法律问题…（Ctrl + Enter 发送）"
+            :placeholder="pendingDocIntent ? '请回复补充信息（如：申请人张三，身份证xxx，某公司，请求支付拖欠工资xx元…）' : '请描述您的法律问题…（Ctrl + Enter 发送）'"
             resize="none"
             :disabled="streaming"
             @keydown.ctrl.enter="sendQuery"
           />
           <div class="input-bottom">
-            <input ref="fileInputRef" type="file" multiple accept=".pdf,.docx,.txt,.md,.jpg,.jpeg,.png,.bmp" style="display: none" @change="onPickFiles" />
+            <input ref="fileInputRef" type="file" multiple accept=".pdf,.docx,.txt,.md,.jpg,.jpeg,.png,.bmp" style="display: none" @change="onPickFiles">
             <el-tooltip content="附带文件提问：图片由 AI 直接识别（多模态），文档提取文本（≤15MB，最多 5 个）" placement="top">
               <el-button text class="ocr-toggle" :disabled="streaming" @click="fileInputRef?.click()">
                 <el-icon><Paperclip /></el-icon>
@@ -215,6 +238,31 @@
         </div>
       </div>
     </main>
+
+    <!-- V3.0 动态工作台：文书编辑/预览面板（左右分栏右侧 / 预览模式独占） -->
+    <section v-if="isDocMode" class="doc-panel">
+      <div class="doc-panel-header">
+        <div class="doc-panel-title">
+          <el-icon><EditPen /></el-icon>
+          <span>{{ isPreviewMode ? '文书预览' : '文书编辑' }}</span>
+          <span v-if="documentStore.currentDocument" class="doc-panel-name">
+            {{ documentStore.currentDocument.title }}
+          </span>
+        </div>
+        <el-button link size="small" @click="backToChat">
+          <el-icon><Back /></el-icon>
+          返回咨询
+        </el-button>
+      </div>
+      <div v-if="documentStore.loading" class="doc-panel-loading" v-loading="true" />
+      <DocumentEditor
+        v-else-if="documentStore.currentDocument"
+        ref="editorRef"
+        :document="documentStore.currentDocument"
+        @saved="onDocumentSaved"
+        @confirmed="onDocumentSaved"
+      />
+    </section>
   </div>
 </template>
 
@@ -230,7 +278,9 @@ import {
   Document,
   Folder,
   Paperclip,
-  CircleCloseFilled
+  CircleCloseFilled,
+  EditPen,
+  Back
 } from '@element-plus/icons-vue'
 import {
   listConversations,
@@ -239,12 +289,16 @@ import {
   ocrRecognize
 } from '@/api/chat'
 import { getCase, queryCases, getCaseConversations } from '@/api/case'
+import { generateDocumentSSE, modifyDocumentSSE, listDocumentTypes } from '@/api/document'
 import { fetchSSE } from '@/utils/sse'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import LegalAnswer from '@/components/LegalAnswer.vue'
 import AgentProgress from '@/components/AgentProgress.vue'
 import StreamingAnswer from '@/components/StreamingAnswer.vue'
+import DocumentCard from '@/components/DocumentCard.vue'
+import DocumentEditor from '@/components/DocumentEditor.vue'
+import { DOC_RESULT_STATUS } from '@/constants'
 
 const conversations = ref([])
 const currentConversationId = ref(null) // null=未选择/全新会话；新会话由前端生成 UUID
@@ -268,6 +322,149 @@ const ocrVisible = ref(false)
 const ocrLoading = ref(false)
 const ocrResults = ref([])
 
+// ===== V3.0 动态智能工作台 + 文书生成流 =====
+const documentStore = useDocumentStore()
+const editorRef = ref(null)
+/** 文书流式过程中的实时结果（document_missing/document_card 事件渲染） */
+const docLiveResult = ref(null)
+/** 文书流是否处于活跃状态（区分 /chat/consult 与 /document/generate 两条 SSE 链） */
+const docFlow = ref(false)
+/** 当前文书流触发的原始 query（跳过缺失项重试时复用） */
+const docFlowQuery = ref('')
+
+// ===== 待补充状态（NEEDS_INFO 后的会话续接） =====
+// 为 true 时，用户下一条消息自动作为 supplementaryInfo 续走文书生成链路，
+// 避免补充信息被关键词路由误送进普通问答
+const pendingDocIntent = ref(false)
+const pendingDocQuery = ref('')
+const pendingDocName = ref('')
+const DOC_CANCEL_WORDS = ['取消', '不生成', '不用了', '算了', '不弄了']
+
+function cancelPendingDoc(notify = true) {
+  pendingDocIntent.value = false
+  pendingDocQuery.value = ''
+  pendingDocName.value = ''
+  if (notify) ElMessage.info('已取消文书生成，回到普通咨询')
+}
+
+/** 从会话历史恢复待补充状态（刷新页面/切换回会话后仍可续接补充） */
+function restorePendingDocState() {
+  pendingDocIntent.value = false
+  pendingDocQuery.value = ''
+  pendingDocName.value = ''
+  const list = messages.value
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i]
+    if (m.role !== 'assistant') continue
+    if (m.docResult && m.docResult.status === DOC_RESULT_STATUS.NEEDS_INFO) {
+      // 向前找最近的用户消息作为原始文书 query
+      for (let j = i - 1; j >= 0; j--) {
+        if (list[j].role === 'user') {
+          pendingDocIntent.value = true
+          pendingDocQuery.value = list[j].content
+          pendingDocName.value = m.docResult.documentName || '法律文书'
+          break
+        }
+      }
+    }
+    return // 只看最后一条 assistant 消息
+  }
+}
+/** 文书意图关键词路由（与后端 DocumentIntentService 规则同源，保守匹配避免误触发） */
+// 内置兜底关键词：类型字典接口加载失败时仍可路由内置三种类型
+const BUILTIN_DOC_KEYWORDS = ['仲裁申请书', '劳动仲裁申请', '起诉状', '起诉书', '答辩状']
+const DOC_GENERATION_VERBS = ['写', '起草', '生成', '帮我', '准备', '拟', '我要申请', '我要起诉', '我要答辩', '申请仲裁', '提起诉讼']
+// 动态关键词：从类型字典接口加载（管理员新增类型后立即生效），合并内置兜底
+const docTypeKeywords = ref([...BUILTIN_DOC_KEYWORDS])
+
+async function loadDocTypeKeywords() {
+  try {
+    const res = await listDocumentTypes()
+    if (res.code === 1 && Array.isArray(res.data)) {
+      const dynamic = res.data
+        .flatMap((t) => String(t.intentKeywords || '').split(','))
+        .map((k) => k.trim())
+        .filter(Boolean)
+      if (dynamic.length) {
+        docTypeKeywords.value = [...new Set([...BUILTIN_DOC_KEYWORDS, ...dynamic])]
+      }
+    }
+  } catch {
+    // 字典加载失败：沿用内置兜底关键词，不影响内置类型路由
+  }
+}
+
+function isDocumentIntentText(text) {
+  if (!text) return false
+  const hasType = docTypeKeywords.value.some((k) => text.includes(k))
+  if (!hasType) return false
+  if (['什么是', '是什么', '介绍', '区别', '含义'].some((n) => text.includes(n))) return false
+  return DOC_GENERATION_VERBS.some((v) => text.includes(v))
+}
+
+const isDocMode = computed(() => documentStore.mode !== 'CHAT')
+const isPreviewMode = computed(() => documentStore.mode === 'DOCUMENT_PREVIEW')
+
+/** 打开文书编辑器（卡片按钮 / 流式卡片） */
+async function openDocumentEditor(documentId) {
+  if (!documentId || documentId < 0) return
+  try {
+    await documentStore.openEditor(documentId)
+  } catch {
+    // 拦截器已提示
+  }
+}
+
+/** 返回普通咨询布局（有未保存修改时先询问） */
+async function backToChat() {
+  const editor = editorRef.value
+  if (editor?.hasUnsavedChanges()) {
+    try {
+      await ElMessageBox.confirm(
+        '编辑器有未保存的修改，返回前是否保存？',
+        '未保存修改',
+        { confirmButtonText: '保存并返回', cancelButtonText: '不保存直接返回', type: 'warning' }
+      )
+      await editor.saveNow()
+    } catch {
+      // 不保存直接返回
+    }
+  }
+  documentStore.backToChat()
+}
+
+/** 保存/确认成功回调 */
+function onDocumentSaved(vo) {
+  if (vo) docLiveResult.value = null
+}
+
+/** 页面路由离开保护（验收 21.3.8：切换页面不无提示丢失未保存内容） */
+onBeforeRouteLeave(async () => {
+  const editor = editorRef.value
+  if (documentStore.mode === 'DOCUMENT' && editor?.hasUnsavedChanges()) {
+    try {
+      await ElMessageBox.confirm(
+        '文书编辑器有未保存的修改，离开页面前是否保存？',
+        '未保存修改',
+        { confirmButtonText: '保存并离开', cancelButtonText: '不保存离开', type: 'warning' }
+      )
+      await editor.saveNow()
+    } catch {
+      // 不保存离开
+    }
+  }
+  return true
+})
+
+/** 卡片「跳过缺失项，占位生成」重试 */
+function skipMissingRetry() {
+  if (streaming.value || !docFlowQuery.value) return
+  const query = docFlowQuery.value
+  messages.value.push({ id: Date.now(), role: 'user', content: '（已选择跳过缺失项，使用【待补充】占位符生成文书）' })
+  pendingDocIntent.value = false
+  startDocumentGenerate(query, true)
+}
+
 // ===== V2.0 案件上下文（CHAT-001/11.6 当前案件选择）=====
 const route = useRoute()
 const caseId = ref(null)
@@ -286,8 +483,13 @@ onMounted(() => {
   // 从案件详情"查看会话"跳转进入时，直达该会话历史（UUID，后端已兼容双 ID 查询）
   const qConv = route.query.conversationId
   if (qConv) preferredConversationId.value = String(qConv)
+  // V3.0：从文书管理中心"编辑"跳转进入时，直接打开文书编辑器
+  const qDoc = Number(route.query.documentId)
+  if (qDoc > 0) openDocumentEditor(qDoc)
   loadConversations()
   loadMyCases()
+  // 加载文书类型字典关键词（意图路由动态化：管理员新增类型后立即生效）
+  loadDocTypeKeywords()
 })
 
 // 优先打开的会话（历史直达）
@@ -390,6 +592,29 @@ function generateConversationId() {
 }
 
 function newConversation() {
+  // 文书模式下开新问诊前，先确认未保存修改
+  if (documentStore.mode === 'DOCUMENT') {
+    const editor = editorRef.value
+    if (editor?.hasUnsavedChanges()) {
+      ElMessageBox.confirm(
+        '文书编辑器有未保存的修改，开启新问诊前是否保存？',
+        '未保存修改',
+        { confirmButtonText: '保存并继续', cancelButtonText: '取消', type: 'warning' }
+      )
+        .then(() => editor.saveNow())
+        .then(() => documentStore.backToChat())
+        .catch(() => {})
+        .finally(() => {
+          if (documentStore.mode === 'CHAT') {
+            currentConversationId.value = generateConversationId()
+            messages.value = []
+            inputText.value = ''
+          }
+        })
+      return
+    }
+    documentStore.backToChat()
+  }
   // 新会话立即生成 UUID，避免首条消息发送时 conversationId 为空被后端 @NotBlank 拦截
   currentConversationId.value = generateConversationId()
   messages.value = []
@@ -397,6 +622,22 @@ function newConversation() {
 }
 
 async function selectConversation(id) {
+  // 文书模式下切换会话前，先确认未保存修改
+  if (documentStore.mode === 'DOCUMENT') {
+    const editor = editorRef.value
+    if (editor?.hasUnsavedChanges()) {
+      try {
+        await ElMessageBox.confirm(
+          '文书编辑器有未保存的修改，切换会话前是否保存？',
+          '未保存修改',
+          { confirmButtonText: '保存并切换', cancelButtonText: '取消', type: 'warning' }
+        )
+        await editor.saveNow()
+      } catch {
+        return // 用户取消切换
+      }
+    }
+  }
   currentConversationId.value = id
   try {
     const res = await listMessages(id)
@@ -404,18 +645,47 @@ async function selectConversation(id) {
       messages.value = (res.data || []).map((m) => {
         const msg = { ...m }
         if (m.role === 'assistant') {
-          // 后端契约：ChatMessageVO.content 为 Object——assistant 消息已被
-          // MessageServiceImpl 解析为 FinalLegalAnswer 结构化对象（无需 JSON.parse）；
-          // 仅降级场景（后端解析失败）content 才是字符串
-          msg.parsedAnswer = normalizeAnswer(m.content)
+          // V3.0：文书流程的 assistant 消息是 DocumentGenerateResult（文书卡片/追问清单）
+          const docResult = normalizeDocResult(m.content)
+          if (docResult) {
+            msg.docResult = docResult
+          } else {
+            // 后端契约：ChatMessageVO.content 为 Object——assistant 消息已被
+            // MessageServiceImpl 解析为 FinalLegalAnswer 结构化对象（无需 JSON.parse）；
+            // 仅降级场景（后端解析失败）content 才是字符串
+            msg.parsedAnswer = normalizeAnswer(m.content)
+          }
         }
         return msg
       })
+      // 从历史恢复待补充状态（刷新/切回会话后仍可续接补充信息）
+      restorePendingDocState()
       scrollToBottom()
     }
   } catch {
     // 忽略
   }
+}
+
+/**
+ * 归一化文书结果（V3.0）：识别 DocumentGenerateResult 结构的 assistant 消息
+ * 判定特征：status ∈ {NOT_DOCUMENT, NEEDS_INFO, DRAFT, FAILED} 且带 documentType/message 字段
+ */
+function normalizeDocResult(content) {
+  let obj = content
+  if (typeof content === 'string') {
+    try {
+      obj = JSON.parse(content)
+    } catch {
+      return null
+    }
+  }
+  if (!obj || typeof obj !== 'object') return null
+  const valid = ['NOT_DOCUMENT', 'NEEDS_INFO', 'DRAFT', 'FAILED']
+  if (valid.includes(obj.status) && (obj.documentType || obj.documentName || obj.missingFields)) {
+    return obj
+  }
+  return null
 }
 
 /** 归一化 assistant content：对象直接用，字符串走容错解析 */
@@ -529,16 +799,6 @@ async function sendQuery() {
   messages.value.push({ id: Date.now(), role: 'user', content: query, attachments })
   inputText.value = ''
 
-  // FormData：统一走 multipart 接口（无附件时 files 字段省略）
-  const formData = new FormData()
-  formData.append('conversationId', currentConversationId.value)
-  formData.append('query', query)
-  if (caseId.value) formData.append('caseId', String(caseId.value))
-  for (const f of selectedFiles.value) {
-    formData.append('files', f)
-  }
-  selectedFiles.value = []
-
   streaming.value = true
   streamFinished.value = false
   sseEvents.value = []
@@ -547,12 +807,53 @@ async function sendQuery() {
   answerReceived.value = false
   pendingFinal = null
   pendingRealId = null
+  docFlow.value = false
+  docLiveResult.value = null
   if (typingGuardTimer) {
     clearTimeout(typingGuardTimer)
     typingGuardTimer = null
   }
 
   await scrollToBottom()
+
+  // V3.0 意图路由：
+  // 0) DOCUMENT 工作模式 → 一律作为对话式修改请求（模式隔离，普通咨询不误触发修改）
+  // 1) 待补充状态下用户回复 → 作为补充信息续走文书链路（多轮追问闭环）
+  // 2) 用户明确取消 → 回到普通咨询
+  // 3) 命中文书关键词 → 发起文书生成
+  // 4) 其余 → 普通咨询
+  if (documentStore.mode === 'DOCUMENT' && documentStore.currentDocument) {
+    selectedFiles.value = []
+    startDocumentModify(documentStore.currentDocument.id, query)
+  } else if (pendingDocIntent.value && DOC_CANCEL_WORDS.some((w) => query.includes(w))) {
+    cancelPendingDoc(false)
+    startConsultSSE(query, selectedFiles.value)
+    selectedFiles.value = []
+  } else if (pendingDocIntent.value) {
+    selectedFiles.value = []
+    startDocumentGenerate(pendingDocQuery.value, false, query)
+  } else if (isDocumentIntentText(query)) {
+    selectedFiles.value = []
+    startDocumentGenerate(query, false)
+  } else {
+    startConsultSSE(query, selectedFiles.value)
+    selectedFiles.value = []
+  }
+}
+
+/**
+ * 普通咨询链路（V1.0/V2.0 /chat/consult）
+ * @param {string} query 用户问题
+ * @param {Array} files 附件文件列表
+ */
+function startConsultSSE(query, files = []) {
+  const formData = new FormData()
+  formData.append('conversationId', currentConversationId.value)
+  formData.append('query', query)
+  if (caseId.value) formData.append('caseId', String(caseId.value))
+  for (const f of files) {
+    formData.append('files', f)
+  }
 
   sseController.value = fetchSSE(
     '/chat/consult',
@@ -569,12 +870,205 @@ async function sendQuery() {
       onClose() {
         // SSE 连接关闭在 done 之后：此时打字链可能还没打完，
         // 若已有完整回答暂存则等 typing-finished 再关闭流式行
-        if (!answerReceived.value) {
+        if (!answerReceived.value && !docFlow.value) {
           streaming.value = false
         }
       }
     }
   )
+}
+
+/**
+ * 文书生成链路（V3.0 /document/generate）
+ * @param {string} query 触发文书生成的用户输入（首轮）或原始 query（续接轮）
+ * @param {boolean} skipMissing 是否跳过缺失项追问
+ * @param {string} [supplementaryInfo] 补充信息（待补充状态下用户回复内容）
+ */
+function startDocumentGenerate(query, skipMissing, supplementaryInfo) {
+  docFlow.value = true
+  docFlowQuery.value = query
+  sseController.value = generateDocumentSSE(
+    {
+      conversationId: currentConversationId.value,
+      query,
+      caseId: caseId.value,
+      supplementaryInfo: supplementaryInfo || '',
+      skipMissing
+    },
+    {
+      onEvent(obj, raw) {
+        handleDocumentEvent(obj, raw)
+      },
+      onError(err) {
+        streaming.value = false
+        docFlow.value = false
+        docLiveResult.value = null
+        ElMessage.error('文书生成请求失败：' + (err.message || '网络异常'))
+      },
+      onClose() {
+        // done 事件里已收尾，这里兜底清理
+      }
+    }
+  )
+}
+
+/**
+ * 文书流 SSE 事件处理（V3.0）
+ * 事件序列：agent_start → agent_result → document_intent /
+ * document_missing / document_review / document_card → done
+ */
+function handleDocumentEvent(obj, raw) {
+  const { event } = raw
+
+  // Agent 执行过程复用 AgentProgress 展示（文书 Agent 类型已动态注册）
+  if (event === SSE_EVENT.AGENT_START || event === SSE_EVENT.AGENT_RESULT || event === SSE_EVENT.ERROR) {
+    sseEvents.value.push(obj)
+  }
+
+  if (event === SSE_EVENT.DOCUMENT_INTENT) {
+    // 记录意图识别结果（追问清单卡片标题用）；未识别到文书意图时提示
+    if (obj.data?.matched) {
+      latestIntentName.value = obj.data.documentName || '法律文书'
+    } else {
+      ElMessage.info(obj.data?.reason || '未识别到文书生成意图')
+    }
+  }
+
+  if (event === SSE_EVENT.DOCUMENT_MISSING) {
+    // 必填缺失：渲染追问清单卡片（未创建文书，用户补充后重试）
+    docLiveResult.value = {
+      status: DOC_RESULT_STATUS.NEEDS_INFO,
+      documentName: latestIntentName.value,
+      missingFields: obj.data || [],
+      message: obj.message || '请补充以下必要信息'
+    }
+  }
+
+  if (event === SSE_EVENT.DOCUMENT_REVIEW) {
+    // 审核结果随 document_card 一并展示，无需单独处理
+  }
+
+  if (event === SSE_EVENT.DOCUMENT_CARD) {
+    // 文书已落库：流式行内实时渲染卡片
+    docLiveResult.value = obj.data
+  }
+
+  if (event === SSE_EVENT.ERROR) {
+    streamFinished.value = true
+    streaming.value = false
+    docFlow.value = false
+    ElMessage.error(obj.message || '文书生成失败')
+  }
+
+  if (event === SSE_EVENT.DONE) {
+    // 根据结果状态维护待补充状态：NEEDS_INFO 时下一条用户消息将作为补充信息续接
+    const resultStatus = obj.data?.status
+    if (resultStatus === DOC_RESULT_STATUS.NEEDS_INFO) {
+      pendingDocIntent.value = true
+      pendingDocQuery.value = docFlowQuery.value
+      pendingDocName.value = latestIntentName.value || pendingDocName.value || '法律文书'
+    } else {
+      pendingDocIntent.value = false
+    }
+    finishDocumentFlow()
+  }
+
+  scrollToBottom()
+}
+
+/** 最近一次意图识别的文书名（追问清单卡片标题用） */
+const latestIntentName = ref('')
+
+/**
+ * 文书流收尾：done 已确认结果以 assistant 消息落库，
+ * 直接重载会话历史（卡片随历史消息恢复渲染），清空流式行
+ */
+async function finishDocumentFlow() {
+  streamFinished.value = true
+  streaming.value = false
+  docFlow.value = false
+  docLiveResult.value = null
+  sseEvents.value = []
+  if (currentConversationId.value) {
+    await selectConversation(currentConversationId.value)
+  }
+  loadConversations()
+}
+
+/**
+ * 文书修改链路（V3.0 阶段六 /document/{id}/modify）
+ * 仅 DOCUMENT 工作模式触发：Modify Agent 局部修改 → Review → 新版本落库
+ */
+function startDocumentModify(documentId, query) {
+  docFlow.value = true
+  docLiveResult.value = null
+  sseController.value = modifyDocumentSSE(
+    documentId,
+    {
+      conversationId: currentConversationId.value,
+      query,
+      caseId: caseId.value
+    },
+    {
+      onEvent(obj, raw) {
+        handleModifyEvent(obj, raw)
+      },
+      onError(err) {
+        streaming.value = false
+        docFlow.value = false
+        ElMessage.error('修改请求失败：' + (err.message || '网络异常'))
+      },
+      onClose() {
+        // done 事件里已收尾
+      }
+    }
+  )
+}
+
+/** 文书修改流事件处理：agent 过程复用 AgentProgress，审核/卡片实时渲染 */
+function handleModifyEvent(obj, raw) {
+  const { event } = raw
+
+  if (event === SSE_EVENT.AGENT_START || event === SSE_EVENT.AGENT_RESULT || event === SSE_EVENT.ERROR) {
+    sseEvents.value.push(obj)
+  }
+
+  if (event === SSE_EVENT.DOCUMENT_REVIEW) {
+    // 审核结果随 document_card 一并展示
+  }
+
+  if (event === SSE_EVENT.DOCUMENT_CARD) {
+    docLiveResult.value = obj.data
+  }
+
+  if (event === SSE_EVENT.ERROR) {
+    streamFinished.value = true
+    streaming.value = false
+    docFlow.value = false
+    ElMessage.error(obj.message || '文书修改失败')
+  }
+
+  if (event === SSE_EVENT.DONE) {
+    finishModifyFlow(obj.data)
+  }
+
+  scrollToBottom()
+}
+
+/** 修改流收尾：刷新编辑器（经版本号 watch 自动重载内容）+ 本地卡片消息 */
+function finishModifyFlow(result) {
+  streamFinished.value = true
+  streaming.value = false
+  docFlow.value = false
+  sseEvents.value = []
+  docLiveResult.value = null
+  if (result && result.status === DOC_RESULT_STATUS.DRAFT && result.documentId) {
+    // 重载当前文书：编辑器监听 currentVersion 变化自动应用新内容
+    documentStore.openEditor(result.documentId)
+    messages.value.push({ id: Date.now(), role: 'assistant', docResult: result })
+    ElMessage.success(`文书已更新至 v${result.currentVersion}`)
+  }
+  scrollToBottom()
 }
 
 function handleSSEEvent(obj, raw) {
@@ -1099,5 +1593,90 @@ function appendOcrText(r) {
   height: 38px;
   border-radius: 10px;
   font-size: 14px;
+}
+
+/* ============ V3.0 动态智能工作台 ============ */
+.streaming-card {
+  margin-top: 14px;
+}
+
+/* 待补充状态提示条 */
+.doc-pending-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 10px 14px;
+  background: var(--el-color-warning-light-9);
+  border: 1px solid var(--el-color-warning-light-5);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--el-color-warning-dark-2);
+}
+
+.doc-pending-bar .el-icon {
+  flex-shrink: 0;
+}
+
+.doc-pending-bar .pending-text {
+  flex: 1;
+  line-height: 1.6;
+}
+
+/* DOCUMENT 模式：左右分栏（左聊天 + 右文书编辑器） */
+.consult-page.doc-mode .chat-area {
+  flex: 0 0 46%;
+  min-width: 420px;
+  border-right: 1px solid var(--color-border-light);
+}
+
+.consult-page.doc-mode.preview-only .chat-area {
+  display: none;
+}
+
+.doc-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-bg);
+}
+
+.doc-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  background: #fff;
+  border-bottom: 1px solid var(--color-border-light);
+  flex-shrink: 0;
+}
+
+.doc-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-primary);
+  min-width: 0;
+}
+
+.doc-panel-title .el-icon {
+  color: var(--color-accent-dark);
+}
+
+.doc-panel-name {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
+}
+
+.doc-panel-loading {
+  flex: 1;
 }
 </style>

@@ -1,10 +1,11 @@
-{
+module.exports = {
   "env": {
     "browser": true,
     "es2021": true,
     "node": true
   },
   "extends": [
+    "./.eslintrc-auto-import.json",
     "eslint:recommended",
     "plugin:vue/vue3-recommended",
     "plugin:vue/vue3-strongly-recommended"
@@ -29,3 +30,4 @@
     "no-console": ["warn", { "allow": ["warn", "error"] }]
   }
 }
+

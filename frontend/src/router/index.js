@@ -37,10 +37,22 @@ const routes = [
         meta: { title: '案件详情', icon: 'Briefcase' }
       },
       {
+        path: 'documents',
+        name: 'DocumentCenter',
+        component: () => import('@/views/DocumentCenter.vue'),
+        meta: { title: '文书管理中心', icon: 'Document' }
+      },
+      {
         path: 'knowledge',
         name: 'Knowledge',
         component: () => import('@/views/Knowledge.vue'),
         meta: { title: '知识库管理', icon: 'FolderOpened', requireAdmin: true }
+      },
+      {
+        path: 'templates',
+        name: 'TemplateManagement',
+        component: () => import('@/views/TemplateManagement.vue'),
+        meta: { title: '文书模板管理', icon: 'SetUp', requireAdmin: true }
       },
       {
         path: 'search',

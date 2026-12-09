@@ -16,6 +16,10 @@ export default defineConfig(({ mode }) => {
         resolvers: [ElementPlusResolver()],
         // 生成类型声明文件，IDE 自动补全（JS 项目也有效）
         dts: 'src/types/auto-imports.d.ts',
+        // 生成 ESLint 全局变量声明，配合 .eslintrc.cjs 的 extends 使用
+        eslintrc: {
+          enabled: true
+        },
         // 自定义 composables / constants / stores / utils（格式化函数等）也自动导入
         dirs: ['src/composables', 'src/constants', 'src/stores', 'src/utils'],
         vueTemplate: true
